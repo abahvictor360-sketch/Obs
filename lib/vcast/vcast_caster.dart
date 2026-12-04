@@ -42,6 +42,8 @@ class VcastCaster extends ChangeNotifier {
   bool linkOn = false;
   List<String> addresses = const [];
   int? _basePtsUs;
+  int _lastRelUs = 0;
+  bool _rebase = false;
 
   bool get active => server.running;
   int get viewers => server.viewers;
@@ -76,6 +78,8 @@ class VcastCaster extends ChangeNotifier {
   Future<void> _ensureRunning() async {
     if (active) return;
     _basePtsUs = null;
+    _lastRelUs = 0;
+    _rebase = false;
     await server.start();
     addresses = await localIpv4Addresses();
     await onStart?.call();
@@ -137,6 +141,9 @@ class VcastCaster extends ChangeNotifier {
     if (!active) return;
     if (p.isConfig) {
       if (p.isVideo) {
+        // A new video config mid-cast means the encoder restarted (a stream
+        // or recording started at another size): keep the TV's clock going.
+        if (_basePtsUs != null && !listEquals(_mux.videoHeaders, p.data)) _rebase = true;
         _mux.videoHeaders = Uint8List.fromList(p.data);
       } else {
         _mux.setAudioConfig(p.data);
@@ -144,8 +151,14 @@ class VcastCaster extends ChangeNotifier {
       return;
     }
     if (server.viewers == 0) return;
+    if (_rebase) {
+      _rebase = false;
+      _basePtsUs = p.ptsUs - (_lastRelUs + 40000);
+    }
     final base = _basePtsUs ??= p.ptsUs;
-    final t90 = ((p.ptsUs - base) * 9) ~/ 100;
+    final rel = p.ptsUs - base;
+    if (rel > _lastRelUs) _lastRelUs = rel;
+    final t90 = (rel * 9) ~/ 100;
     // Present 0.7 s after the clock so players have a little buffer.
     final pts = t90 + 63000;
     if (p.isVideo) {

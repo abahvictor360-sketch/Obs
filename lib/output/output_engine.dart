@@ -289,7 +289,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     final gen = ++_streamGen;
     notifyListeners();
     try {
-      await _ensureEncoder();
+      await _ensureEncoderForOutput();
       await _syncVideoBitrate();
       if (gen != _streamGen) return; // stopped while starting
       if (!await _openStreamSink(url, gen)) return;
@@ -529,7 +529,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     recordStatus = OutputStatus.starting;
     notifyListeners();
     try {
-      await _ensureEncoder();
+      await _ensureEncoderForOutput();
       final wantMp4 = studio.settings.recordingFormat == 'mp4';
       String? path;
       if (wantMp4) {
@@ -647,12 +647,24 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  EncoderConfig _wantedConfig() {
+  /// Only "Cast to a TV" uses the encoder: TVs are 16:9 Full HD or 4K, so
+  /// cast at least 1920x1080 (the TV scales it to fill the screen).
+  bool get _castOnly =>
+      vcast.active && !isStreaming && !isRecording && !replayActive && !ndiActive && !teleportActive;
+
+  static const kCastMinWidth = 1920, kCastMinHeight = 1080;
+
+  EncoderConfig _wantedConfig({bool forOutput = false}) {
     final s = studio.settings;
+    var w = s.outputWidth, h = s.outputHeight;
+    if (!forOutput && _castOnly && w < kCastMinWidth) {
+      w = kCastMinWidth;
+      h = kCastMinHeight;
+    }
     // Hardware encoders want even dimensions.
     return EncoderConfig(
-      width: s.outputWidth & ~1,
-      height: s.outputHeight & ~1,
+      width: w & ~1,
+      height: h & ~1,
       fps: s.fps,
       videoBitrateKbps: _wantedVideoKbps(),
       audioBitrateKbps: s.audioBitrateKbps,
@@ -695,6 +707,28 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
   /// Settings that need a restart are in use by a live output.
   bool get encoderSettingsLocked => _encoderRunning && (isStreaming || isRecording || replayActive);
 
+  /// Like [_ensureEncoder] for a stream, recording or replay buffer: if the
+  /// encoder runs at the cast's Full HD size instead of the output size set
+  /// in Settings, restart it at the output size (the TV keeps playing).
+  Future<void> _ensureEncoderForOutput() async {
+    await _ensureEncoder();
+    final c = _config;
+    if (c == null) return;
+    final want = _wantedConfig(forOutput: true);
+    if (c.width == want.width && c.height == want.height) return;
+    await _stopEncoderNow();
+    _forceOutputSize = true;
+    try {
+      await _ensureEncoder();
+    } finally {
+      _forceOutputSize = false;
+    }
+    if (ndiActive || teleportActive) await backend.setPcmTap(true);
+    if (teleport.receivers > 0) await backend.setJpegTap(_teleportQuality);
+  }
+
+  bool _forceOutputSize = false;
+
   /// Starts the shared encoder once, even if several outputs ask at the same
   /// time; a failed start leaves nothing behind so it can be retried.
   Future<void> _ensureEncoder() {
@@ -703,7 +737,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _startEncoder() async {
-    final config = _wantedConfig();
+    final config = _wantedConfig(forOutput: _forceOutputSize);
     _config = config;
     _videoConfig = null;
     _audioConfig = null;
@@ -820,7 +854,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       return;
     }
     try {
-      await _ensureEncoder();
+      await _ensureEncoderForOutput();
       replayActive = true;
       _replay.clear();
       await backend.requestKeyframe();

@@ -761,6 +761,31 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
+  testWidgets('Cast to a TV: Full HD 16:9 on its own, the stream size once recording starts', (tester) async {
+    final enc = FakeEncoder(supported: true)..mp4Path = '/sdcard/Movies/test.mp4';
+    final (studio, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
+    expect((studio.settings.outputWidth, studio.settings.outputHeight), (1280, 720));
+    await tester.runAsync(() => output.vcast.setLink(true));
+    expect(output.vcast.active, isTrue);
+    expect((enc.configs.last.width, enc.configs.last.height), (1920, 1080));
+    // Recording restarts the encoder at the size set in Settings.
+    await tester.runAsync(output.startRecording);
+    expect((enc.configs.last.width, enc.configs.last.height), (1280, 720));
+    expect(output.vcast.active, isTrue);
+    await tester.runAsync(output.stopRecording);
+    // A 2K output is kept as it is.
+    await tester.runAsync(() => output.vcast.setLink(false));
+    studio.updateSettings((s) {
+      s.outputWidth = 2560;
+      s.outputHeight = 1440;
+    });
+    await tester.runAsync(() => output.vcast.setLink(true));
+    expect((enc.configs.last.width, enc.configs.last.height), (2560, 1440));
+    await tester.runAsync(output.vcast.stopAll);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   testWidgets('Teleport: source properties list senders; the plugin shows its settings', (tester) async {
     final (studio, _) = await _pump(tester, const Size(1366, 1024));
     final item = studio.addNewSource(SourceType.teleportInput, name: 'OBS PC');

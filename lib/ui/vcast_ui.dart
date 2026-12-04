@@ -50,8 +50,9 @@ class _VcastCastSheetState extends State<VcastCastSheet> {
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.9),
         child: ListenableBuilder(
-          listenable: c,
+          listenable: Listenable.merge([c, AppScope.of(context).output]),
           builder: (context, _) {
+            final size = AppScope.of(context).output.encoderConfig;
             final n = c.playing.length;
             final status = !c.active
                 ? 'Pick a TV on this network.'
@@ -135,12 +136,30 @@ class _VcastCastSheetState extends State<VcastCastSheet> {
                       ),
                     ]),
                 ],
+                if (c.active && size != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 8),
+                    child: Text(
+                      'Picture: ${size.width}x${size.height}, 16:9 like the TV, so it fills the whole screen.',
+                      key: const ValueKey('vcast-picture'),
+                      style: const TextStyle(fontSize: 13),
+                    ),
+                  ),
+                const SizedBox(height: 8),
+                const Text(
+                  'Edges cut off on the TV, or black bars? Set the TV\'s picture size to "Fit to screen", '
+                  '"Screen Fit" (Samsung), "Just Scan" (LG), "Full pixel" (Sony) or turn Overscan off. '
+                  'The Vcast TV app always shows the whole picture.',
+                  key: ValueKey('vcast-fit-tip'),
+                  style: TextStyle(fontSize: 12),
+                ),
                 const SizedBox(height: 8),
                 const Text(
                   'Works with smart TVs that play DLNA (most Samsung, LG, Sony, Philips, Panasonic, Hisense, TCL), '
                   'Android TV / Google TV / Fire TV with the free Vcast TV app, Kodi, Xbox and many AV receivers. '
-                  'Cast to several TVs at once. TVs buffer, so expect 2-6 seconds of delay; the picture uses the '
-                  'recording quality, or the stream quality while you stream.',
+                  'Cast to several TVs at once. TVs buffer, so expect 2-6 seconds of delay. Casting on its own '
+                  'sends Full HD (1920x1080); while you stream or record, the TV gets the same picture as the '
+                  'stream, which it scales to fill the screen.',
                   style: TextStyle(color: ObsColors.textDim, fontSize: 12),
                 ),
                 Align(
