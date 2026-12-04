@@ -4,6 +4,7 @@
 // SetAVTransportURI + Play). VLC and other players can open the link too.
 
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
@@ -265,22 +266,70 @@ class Dlna {
 class _Viewer {
   _Viewer(this.socket, this.peer) {
     socket.setOption(SocketOption.tcpNoDelay, true);
-    done = socket.addStream(_out.stream).then((_) {}, onError: (Object _) {});
+    // A small send buffer, so a slow TV backs up here, where we can see it and
+    // skip ahead, instead of seconds of video piling up in the network stack.
+    try {
+      final soSndBuf = Platform.isIOS || Platform.isMacOS ? 0x1001 : 7;
+      socket.setRawOption(RawSocketOption.fromInt(RawSocketOption.levelSocket, soSndBuf, kSendBufferBytes));
+    } catch (_) {}
+    done = _closed.future;
   }
+
+  /// About a quarter second of Full HD video.
+  static const kSendBufferBytes = 256 * 1024;
+
+  /// A viewer this far behind live skips to the next keyframe.
+  static const kMaxLag = Duration(milliseconds: 400);
 
   final Socket socket;
   final String peer;
-  final _out = StreamController<List<int>>();
+  final _queue = Queue<(Uint8List, DateTime)>();
+  final _closed = Completer<void>();
   late final Future<void> done;
+  bool _writing = false;
+  bool _dead = false;
 
   /// Waiting for a keyframe to start (or to skip ahead after falling behind).
   bool waitKey = true;
-  bool get busy => _out.isPaused;
 
-  void add(Uint8List b) => _out.add(b);
+  /// Bytes waiting to be sent (for tests).
+  int get queuedBytes => _queue.fold(0, (n, e) => n + e.$1.length);
+
+  /// The oldest unsent data is older than [kMaxLag]: drop it all.
+  bool get busy {
+    if (_queue.isEmpty) return false;
+    if (DateTime.now().difference(_queue.first.$2) <= kMaxLag) return false;
+    _queue.clear();
+    return true;
+  }
+
+  void add(Uint8List b) {
+    if (_dead) return;
+    _queue.add((b, DateTime.now()));
+    if (!_writing) _pump();
+  }
+
+  Future<void> _pump() async {
+    _writing = true;
+    try {
+      while (_queue.isNotEmpty && !_dead) {
+        socket.add(_queue.removeFirst().$1);
+        await socket.flush();
+      }
+    } catch (_) {
+      _end();
+    }
+    _writing = false;
+  }
+
+  void _end() {
+    _dead = true;
+    _queue.clear();
+    if (!_closed.isCompleted) _closed.complete();
+  }
 
   void close() {
-    _out.close();
+    _end();
     socket.destroy();
   }
 }
@@ -298,6 +347,9 @@ class VcastStreamServer {
   void Function(int viewers)? onViewers;
 
   int get viewers => _viewers.length;
+
+  /// Bytes waiting to go out to all viewers (stays under ~0.4 s of video).
+  int get queuedBytes => _viewers.fold(0, (n, v) => n + v.queuedBytes);
   bool get running => _server != null;
 
   Future<int> start({int port = kVcastStreamPort}) async {

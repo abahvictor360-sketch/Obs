@@ -75,6 +75,8 @@ final class H264Encoder {
         // High profile: noticeably sharper than Main at the same bitrate.
         set(kVTCompressionPropertyKey_ProfileLevel, kVTProfileLevel_H264_High_AutoLevel)
         set(kVTCompressionPropertyKey_AllowFrameReordering, kCFBooleanFalse) // no B-frames
+        // Hand each frame out as soon as it is encoded (low latency for TVs).
+        set(kVTCompressionPropertyKey_MaxFrameDelayCount, NSNumber(value: 0))
         set(kVTCompressionPropertyKey_AverageBitRate, NSNumber(value: bitrate))
         // Cap bursts at 1.5x the target per second, like CBR-ish streaming.
         let bytesPerSecond = Double(bitrate) / 8 * 1.5

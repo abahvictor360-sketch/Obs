@@ -100,6 +100,8 @@ class VideoEncoder(
             setLong(MediaFormat.KEY_REPEAT_PREVIOUS_FRAME_AFTER, 1_000_000L / fps * 3)
             // CBR is what streaming services expect (same default as OBS).
             if (cbr) setInteger(MediaFormat.KEY_BITRATE_MODE, MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR)
+            // Real-time priority: live output, not a file conversion.
+            setInteger(MediaFormat.KEY_PRIORITY, 0)
         }
         configureWithBestProfile(::makeFormat)
         surface = codec.createInputSurface()
@@ -252,16 +254,22 @@ class VideoEncoder(
         }
         for (profile in profiles) {
             val level = levels.filter { it.profile == profile }.maxOfOrNull { it.level } ?: continue
-            val f = makeFormat().apply {
-                setInteger(MediaFormat.KEY_PROFILE, profile)
-                setInteger(MediaFormat.KEY_LEVEL, level)
-                if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
-            }
-            try {
-                codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
-                return
-            } catch (_: Exception) {
-                codec.reset()
+            // Low latency first (each frame out as soon as it is encoded, for
+            // TVs and the stream), then without it for encoders that refuse.
+            for (lowLatency in listOf(true, false)) {
+                if (lowLatency && Build.VERSION.SDK_INT < 30) continue
+                val f = makeFormat().apply {
+                    setInteger(MediaFormat.KEY_PROFILE, profile)
+                    setInteger(MediaFormat.KEY_LEVEL, level)
+                    if (Build.VERSION.SDK_INT >= 29) setInteger(MediaFormat.KEY_MAX_B_FRAMES, 0)
+                    if (lowLatency) setInteger(MediaFormat.KEY_LATENCY, 1)
+                }
+                try {
+                    codec.configure(f, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+                    return
+                } catch (_: Exception) {
+                    codec.reset()
+                }
             }
         }
         codec.configure(makeFormat(), null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)

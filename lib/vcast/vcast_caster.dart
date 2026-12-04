@@ -10,6 +10,9 @@ import 'vcast_cast.dart';
 /// "Cast Program to" a TV with Vcast: muxes the encoder's H.264 + AAC into a
 /// live MPEG-TS, serves it over HTTP and drives the TVs over DLNA. Several
 /// TVs can play at once, plus players opening the link (VLC, Kodi).
+/// The decoder buffer a TV is given: 0.1 s in 90 kHz units.
+const kPtsDelay90k = 9000;
+
 class VcastCaster extends ChangeNotifier {
   VcastCaster({Dlna? dlna, VcastStreamServer? server})
       : dlna = dlna ?? Dlna(),
@@ -159,8 +162,9 @@ class VcastCaster extends ChangeNotifier {
     final rel = p.ptsUs - base;
     if (rel > _lastRelUs) _lastRelUs = rel;
     final t90 = (rel * 9) ~/ 100;
-    // Present 0.7 s after the clock so players have a little buffer.
-    final pts = t90 + 63000;
+    // Show each frame 0.1 s after the clock (PCR): just enough for the TV's
+    // decoder, like Vcast for OBS. More only adds delay.
+    final pts = t90 + kPtsDelay90k;
     if (p.isVideo) {
       final key = p.isKeyframe || H264.splitAnnexB(p.data).any((n) => H264.nalType(n) == H264.nalIdr);
       server.send(_mux.video(p.data, pts, t90, keyframe: key), keyframe: key, video: true);

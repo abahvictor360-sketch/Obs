@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:obs_tablet/output/encoder_backend.dart';
 import 'package:obs_tablet/vcast/ts_muxer.dart';
+import 'package:obs_tablet/vcast/vcast_cast.dart';
 import 'package:obs_tablet/vcast/vcast_caster.dart';
 import 'package:obs_tablet/vcast/vcast_protocol.dart';
 import 'package:obs_tablet/vcast/vcast_receiver.dart';
@@ -144,6 +145,68 @@ void main() {
     expect('$err'.trim(), isEmpty);
     dir.deleteSync(recursive: true);
   }, skip: _hasFfmpeg ? false : 'ffmpeg with libx264 not installed');
+
+  test('Cast latency: frames reach the TV within milliseconds; a TV that stops reading never builds up delay', () async {
+    final server = VcastStreamServer();
+    final port = await server.start(port: 18090);
+    try {
+      // A fast TV: time from send() to the bytes arriving.
+      final tv = await Socket.connect(InternetAddress.loopbackIPv4, port);
+      tv.setOption(SocketOption.tcpNoDelay, true);
+      tv.write('GET /stream.ts HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+      final sentAt = <int, DateTime>{};
+      final delays = <Duration>[];
+      var buf = <int>[];
+      var header = true;
+      tv.listen((d) {
+        final now = DateTime.now();
+        buf.addAll(d);
+        if (header) {
+          final i = String.fromCharCodes(buf).indexOf('\r\n\r\n');
+          if (i < 0) return;
+          buf = buf.sublist(i + 4);
+          header = false;
+        }
+        // Each "frame" is 20 kB of its own number.
+        while (buf.length >= 20000) {
+          delays.add(now.difference(sentAt[buf[0]]!));
+          buf = buf.sublist(20000);
+        }
+      });
+      await until(() => server.viewers == 1);
+      for (var i = 0; i < 60; i++) {
+        sentAt[i] = DateTime.now();
+        server.send(Uint8List(20000)..fillRange(0, 20000, i), keyframe: i == 0, video: true);
+        await Future<void>.delayed(const Duration(milliseconds: 33));
+      }
+      await until(() => delays.length == 60);
+      delays.sort();
+      final median = delays[30], worst = delays.last;
+      stdout.writeln('send -> TV: median ${median.inMicroseconds / 1000} ms, worst ${worst.inMicroseconds / 1000} ms');
+      expect(median, lessThan(const Duration(milliseconds: 20)));
+      await tv.close();
+      await until(() => server.viewers == 0);
+
+      // A stalled TV (stops reading): what waits for it stays under ~0.4 s.
+      final stalled = await Socket.connect(InternetAddress.loopbackIPv4, port);
+      stalled.write('GET /stream.ts HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+      final sub = stalled.listen((_) {});
+      sub.pause();
+      await until(() => server.viewers == 1);
+      var maxQueued = 0;
+      for (var i = 0; i < 90; i++) {
+        // 1.2 MB/s, a keyframe a second, like Full HD.
+        server.send(Uint8List(40000), keyframe: i % 30 == 0, video: true);
+        if (server.queuedBytes > maxQueued) maxQueued = server.queuedBytes;
+        await Future<void>.delayed(const Duration(milliseconds: 33));
+      }
+      stdout.writeln('stalled TV: at most ${maxQueued ~/ 1024} kB waiting');
+      expect(maxQueued, lessThan(700 * 1000)); // under ~0.6 s at 1.2 MB/s
+      stalled.destroy();
+    } finally {
+      await server.stop();
+    }
+  });
 
   test('Cast Program to a TV: finds Vcast\'s fake DLNA TV, it plays the stream, Stop stops it', () async {
     final dir = Directory.systemTemp.createTempSync('vcasttv');
