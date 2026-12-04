@@ -22,10 +22,18 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # Vercel builds this repo from site/; gh-pages has no site/, so tell
+      # Vercel not to deploy that branch (no failed-build emails).
+      - name: Prepare gh-pages
+        run: |
+          mkdir -p _pages && cp -a site/. _pages/
+          mkdir -p _pages/site
+          echo '{"git":{"deploymentEnabled":false}}' > _pages/site/vercel.json
+
       - name: Publish site/ to gh-pages
         uses: peaceiris/actions-gh-pages@v4
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
-          publish_dir: ./site
+          publish_dir: ./_pages
           force_orphan: true
           commit_message: 'Landing page from ${{ github.sha }}'
