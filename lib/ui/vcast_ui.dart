@@ -1,0 +1,276 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import '../app_scope.dart';
+import '../core/models.dart';
+import '../vcast/vcast_cast.dart';
+import '../vcast/vcast_caster.dart';
+import '../vcast/vcast_receiver.dart';
+import 'about.dart';
+import 'theme.dart';
+
+/// Program long-press / Tools › Cast to a TV (Vcast).
+Future<void> showVcastCastSheet(BuildContext context) => showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (_) => const VcastCastSheet(),
+    );
+
+class VcastCastSheet extends StatefulWidget {
+  const VcastCastSheet({super.key});
+
+  @override
+  State<VcastCastSheet> createState() => _VcastCastSheetState();
+}
+
+class _VcastCastSheetState extends State<VcastCastSheet> {
+  final _ip = TextEditingController();
+  VcastCaster? _caster;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_caster == null) {
+      _caster = AppScope.of(context).output.vcast;
+      if (!_caster!.searching) _caster!.search();
+    }
+  }
+
+  @override
+  void dispose() {
+    _ip.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final c = _caster!;
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.9),
+        child: ListenableBuilder(
+          listenable: c,
+          builder: (context, _) {
+            final n = c.playing.length;
+            final status = !c.active
+                ? 'Pick a TV on this network.'
+                : 'Casting${n > 0 ? ' to $n TV${n == 1 ? '' : 's'}' : ''}'
+                    '${c.linkOn ? '${n > 0 ? ' and' : ''} on the link' : ''} · '
+                    '${c.viewers} watching';
+            return ListView(
+              key: const ValueKey('vcast-cast-sheet'),
+              shrinkWrap: true,
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
+              children: [
+                const Text('Cast Program to a TV (Vcast)', style: TextStyle(fontSize: 20, fontWeight: FontWeight.w600)),
+                const SizedBox(height: 4),
+                Text(status,
+                    key: const ValueKey('vcast-cast-status'),
+                    style: TextStyle(color: c.active ? ObsColors.ok : ObsColors.textDim)),
+                if (c.error != null)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 6),
+                    child: Text(c.error!, style: const TextStyle(color: ObsColors.warn)),
+                  ),
+                const SizedBox(height: 12),
+                Row(children: [
+                  const Expanded(child: Text('TVs on this network', style: TextStyle(fontWeight: FontWeight.w600))),
+                  TextButton.icon(
+                    key: const ValueKey('vcast-search'),
+                    onPressed: c.searching ? null : () => c.search(),
+                    icon: c.searching
+                        ? const SizedBox(width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.refresh),
+                    label: Text(c.searching ? 'Searching…' : 'Search for TVs'),
+                  ),
+                ]),
+                if (c.devices.isEmpty && !c.searching)
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 8),
+                    child: Text(
+                      'No TVs found yet. Turn the TV on, check its "screen share" / DLNA / media renderer option is '
+                      'on and that it is on the same Wi-Fi, or add it by IP below.',
+                      style: TextStyle(color: ObsColors.textDim),
+                    ),
+                  ),
+                for (final d in c.devices) _tvRow(c, d),
+                const SizedBox(height: 8),
+                Row(children: [
+                  Expanded(
+                    child: TextField(
+                      key: const ValueKey('vcast-add-ip'),
+                      controller: _ip,
+                      keyboardType: TextInputType.number,
+                      decoration: const InputDecoration(labelText: 'Add a TV by IP address', hintText: '192.168.1.40'),
+                      onSubmitted: (v) => v.trim().isEmpty ? null : c.search(ip: v.trim()),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  FilledButton.tonal(
+                    onPressed: c.searching || _ip.text.trim().isEmpty ? null : () => c.search(ip: _ip.text.trim()),
+                    child: const Text('Add'),
+                  ),
+                ]),
+                const Divider(height: 32),
+                SwitchListTile(
+                  key: const ValueKey('vcast-link'),
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Link for VLC, Kodi and other players'),
+                  subtitle: const Text('Open the link in VLC (Open Network Stream) on a phone, computer or TV'),
+                  value: c.linkOn,
+                  onChanged: (v) => c.setLink(v),
+                ),
+                if (c.active) ...[
+                  for (final a in c.addresses.isEmpty ? [null] : c.addresses)
+                    Row(children: [
+                      Expanded(
+                        child: SelectableText(c.url(a),
+                            key: ValueKey('vcast-url-$a'), style: const TextStyle(fontFamily: 'monospace')),
+                      ),
+                      IconButton(
+                        tooltip: 'Copy',
+                        icon: const Icon(Icons.copy, size: 18),
+                        onPressed: () => Clipboard.setData(ClipboardData(text: c.url(a))),
+                      ),
+                    ]),
+                ],
+                const SizedBox(height: 8),
+                const Text(
+                  'Works with smart TVs that play DLNA (most Samsung, LG, Sony, Philips, Panasonic, Hisense, TCL), '
+                  'Android TV / Google TV / Fire TV with the free Vcast TV app, Kodi, Xbox and many AV receivers. '
+                  'Cast to several TVs at once. TVs buffer, so expect 2-6 seconds of delay; the picture uses the '
+                  'recording quality, or the stream quality while you stream.',
+                  style: TextStyle(color: ObsColors.textDim, fontSize: 12),
+                ),
+                Align(
+                  alignment: Alignment.centerLeft,
+                  child: TextButton.icon(
+                    style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                    icon: const Icon(Icons.open_in_new, size: 16),
+                    label: const Text('Vcast TV app for Android TV'),
+                    onPressed: () => openWebsite('abahvictor360-sketch.github.io/Vcast/tv'),
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  Widget _tvRow(VcastCaster c, DlnaDevice d) {
+    final on = c.playing.containsKey(d.udn);
+    return ListTile(
+      key: ValueKey('vcast-tv-${d.udn}'),
+      contentPadding: EdgeInsets.zero,
+      leading: Icon(on ? Icons.cast_connected : Icons.tv, color: on ? ObsColors.ok : null),
+      title: Text(d.name),
+      subtitle: Text([d.manufacturer, d.model, d.ip].where((s) => s.isNotEmpty).join(' · '),
+          style: const TextStyle(color: ObsColors.textDim, fontSize: 12)),
+      trailing: on
+          ? OutlinedButton.icon(
+              key: ValueKey('vcast-stop-${d.udn}'),
+              icon: const Icon(Icons.stop),
+              label: const Text('Stop'),
+              onPressed: () => c.stopCasting(d),
+            )
+          : FilledButton.icon(
+              key: ValueKey('vcast-cast-${d.udn}'),
+              icon: const Icon(Icons.cast),
+              label: const Text('Cast'),
+              onPressed: () => c.castTo(d),
+            ),
+    );
+  }
+}
+
+/// Properties of a "Vcast Screen Receiver" source.
+class VcastReceiverSettings extends StatefulWidget {
+  const VcastReceiverSettings({super.key, required this.source});
+
+  final Source source;
+
+  @override
+  State<VcastReceiverSettings> createState() => _VcastReceiverSettingsState();
+}
+
+class _VcastReceiverSettingsState extends State<VcastReceiverSettings> {
+  late final _name = TextEditingController(text: widget.source.settings['receiverName'] as String? ?? 'OBSpad');
+  List<String> _addresses = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    localIpv4Addresses().then((a) {
+      if (mounted) setState(() => _addresses = a);
+    });
+  }
+
+  @override
+  void dispose() {
+    _name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = AppScope.of(context);
+    final service = scope.liveInputs.vcast;
+    if (!service.supported) {
+      return const Text('Vcast works in the Android and iPad apps.', style: TextStyle(color: ObsColors.warn));
+    }
+    return ListenableBuilder(
+      listenable: service,
+      builder: (context, _) {
+        final feed = service.feed(widget.source.id);
+        final port = feed?.port ?? 0;
+        final status = switch (feed?.state) {
+          null => 'Shown on Program or Preview to receive',
+          VcastReceiverState.waiting => feed!.message ?? 'Waiting for a phone to cast',
+          VcastReceiverState.live => feed!.message ??
+              'Receiving from ${feed.device ?? feed.from}'
+                  '${feed.width > 0 ? ' · ${feed.width}x${feed.height}' : ''}',
+        };
+        return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          Text(status,
+              key: const ValueKey('vcast-rx-status'),
+              style: TextStyle(color: feed?.state == VcastReceiverState.live ? ObsColors.ok : ObsColors.textDim)),
+          if (service.discoveryError != null)
+            Text(service.discoveryError!, style: const TextStyle(color: ObsColors.warn, fontSize: 12)),
+          const SizedBox(height: 12),
+          TextField(
+            key: const ValueKey('vcast-rx-name'),
+            controller: _name,
+            decoration: const InputDecoration(labelText: 'Name phones see', helperText: 'Pick this name in the Vcast app'),
+            onSubmitted: (v) => scope.studio.updateSourceSettings(widget.source.id, {'receiverName': v.trim()}),
+          ),
+          if (port > 0) ...[
+            const SizedBox(height: 12),
+            SelectableText(
+              'Address for the app: ${_addresses.isEmpty ? '<tablet IP>:$port' : _addresses.map((a) => '$a:$port').join('  or  ')}',
+              key: const ValueKey('vcast-rx-address'),
+            ),
+          ],
+          const SizedBox(height: 12),
+          const Text(
+            'On the Android phone or tablet: install the free Vcast app, open it and tap this name. Its screen '
+            'and sound appear here, like casting to a TV; a new phone replaces the current one. Not listed? Type '
+            'the address above into the app. Both devices must be on the same Wi-Fi (or the phone\'s hotspot).',
+            style: TextStyle(color: ObsColors.textDim, fontSize: 13),
+          ),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              style: TextButton.styleFrom(padding: EdgeInsets.zero),
+              icon: const Icon(Icons.open_in_new, size: 16),
+              label: const Text('Get the Vcast app'),
+              onPressed: () => openWebsite('github.com/abahvictor360-sketch/Vcast/releases/latest'),
+            ),
+          ),
+        ]);
+      },
+    );
+  }
+}

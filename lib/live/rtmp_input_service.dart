@@ -136,6 +136,9 @@ class RtmpInputService extends ChangeNotifier {
   static const app = 'live';
 
   final StreamInDecoder _decoder;
+
+  /// The native decoders (shared with Vcast sources).
+  StreamInDecoder get decoder => _decoder;
   final RtmpListener _listener;
   final UdpEndpoint _udp;
   final int port;

@@ -6,15 +6,21 @@ import '../core/studio_controller.dart';
 import '../ndi/ndi_input_service.dart';
 import '../output/output_engine.dart';
 import '../teleport/teleport_input.dart';
+import '../vcast/vcast_receiver.dart';
 import 'rtmp_input_service.dart';
 
 /// Video and sound arriving over the network: NDI® Sources and phones or
 /// encoders streaming RTMP to the tablet.
 class LiveInputs {
-  LiveInputs({NdiInputService? ndi, RtmpInputService? rtmp, TeleportInputService? teleport})
+  LiveInputs({NdiInputService? ndi, RtmpInputService? rtmp, TeleportInputService? teleport, VcastReceiverService? vcast})
       : ndi = ndi ?? NdiInputService(),
-        rtmp = rtmp ?? RtmpInputService(),
-        teleport = teleport ?? TeleportInputService();
+        rtmp = rtmp ?? RtmpInputService(decoder: _sharedDecoder),
+        teleport = teleport ?? TeleportInputService(),
+        vcast = vcast ?? VcastReceiverService(decoder: rtmp?.decoder ?? _sharedDecoder);
+
+  /// One native decoder plugin serves Phone / Encoder and Vcast sources.
+  static final StreamInDecoder _sharedDecoder = MethodChannelStreamIn();
+  final VcastReceiverService vcast;
 
   final NdiInputService ndi;
   final RtmpInputService rtmp;
@@ -24,6 +30,7 @@ class LiveInputs {
     ndi.dispose();
     rtmp.dispose();
     teleport.dispose();
+    vcast.dispose();
   }
 }
 
@@ -34,7 +41,8 @@ class LiveInputsTracker {
   LiveInputsTracker(this.studio, this.inputs, {this.output}) {
     inputs.ndi.onAudio = _onNdiAudio;
     inputs.teleport.onAudio = _onNdiAudio;
-    inputs.teleport.onDiscovery = (on) => output?.backend.setMulticast(on).catchError((_) {});
+    inputs.teleport.onDiscovery = (on) => _multicast(teleport: on);
+    inputs.vcast.onDiscovery = (on) => _multicast(vcast: on);
     studio.addListener(_sync);
     _sync();
   }
@@ -62,10 +70,14 @@ class LiveInputsTracker {
     final rtmp = <String, String>{};
     final srt = <String, String>{};
     final teleport = <String, String>{};
+    final vcast = <String, String>{};
     for (final s in studio.activeSources) {
       if (s.type == SourceType.ndiInput) {
         final name = s.settings['ndiName'] as String? ?? '';
         if (name.isNotEmpty) ndi[s.id] = (name, s.settings['lowBandwidth'] as bool? ?? false);
+      } else if (s.type == SourceType.vcastReceiver) {
+        final n = (s.settings['receiverName'] as String? ?? '').trim();
+        vcast[s.id] = n.isEmpty ? 'OBSpad' : n;
       } else if (s.type == SourceType.teleportInput) {
         final t = (s.settings['teleport'] as String? ?? '').trim();
         if (t.isNotEmpty) teleport[s.id] = t;
@@ -82,6 +94,7 @@ class LiveInputsTracker {
     inputs.ndi.sync(ndi);
     inputs.rtmp.sync(rtmp, srt: srt);
     inputs.teleport.sync(teleport);
+    inputs.vcast.sync(vcast);
 
     final out = output;
     if (out == null || !out.encoderSupported) return;
@@ -91,6 +104,15 @@ class LiveInputsTracker {
       _lastAudio = key;
       out.backend.setLiveAudio(list).catchError((_) {});
     }
+  }
+
+  bool _teleportMc = false, _vcastMc = false;
+
+  /// The Wi-Fi multicast lock (Android) while Teleport or Vcast listens.
+  void _multicast({bool? teleport, bool? vcast}) {
+    _teleportMc = teleport ?? _teleportMc;
+    _vcastMc = vcast ?? _vcastMc;
+    output?.backend.setMulticast(_teleportMc || _vcastMc).catchError((_) {});
   }
 
   void _onNdiAudio(String id, Float32List pcm, int rate, int channels) {
@@ -104,5 +126,6 @@ class LiveInputsTracker {
     inputs.ndi.onAudio = null;
     inputs.teleport.onAudio = null;
     inputs.teleport.onDiscovery = null;
+    inputs.vcast.onDiscovery = null;
   }
 }

@@ -116,7 +116,7 @@ class _Discoverer implements TeleportDiscoverer {
 class _Receiver {
   _Receiver(this.socket) {
     socket.setOption(SocketOption.tcpNoDelay, true);
-    done = socket.addStream(_out.stream).catchError((_) {});
+    done = socket.addStream(_out.stream).then((_) {}, onError: (Object _) {});
   }
 
   final Socket socket;

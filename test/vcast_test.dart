@@ -1,0 +1,219 @@
+@TestOn('vm')
+library;
+
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:flutter_test/flutter_test.dart';
+import 'package:obs_tablet/output/encoder_backend.dart';
+import 'package:obs_tablet/vcast/ts_muxer.dart';
+import 'package:obs_tablet/vcast/vcast_caster.dart';
+import 'package:obs_tablet/vcast/vcast_protocol.dart';
+import 'package:obs_tablet/vcast/vcast_receiver.dart';
+
+import 'live_inputs_test.dart' show FakeDecoder;
+
+/// Vcast's own test tools (fake Android sender, fake DLNA TV), if cloned.
+const _vcast = String.fromEnvironment('VCAST_REPO', defaultValue: '/home/user/abahvictor360-sketch/vcast');
+bool get _hasTools => File('$_vcast/tests/fake_renderer.py').existsSync();
+
+bool get _hasFfmpeg {
+  try {
+    return Process.runSync('ffmpeg', ['-hide_banner', '-encoders']).stdout.toString().contains('libx264');
+  } catch (_) {
+    return false;
+  }
+}
+
+Future<void> until(bool Function() ok, {Duration timeout = const Duration(seconds: 20)}) async {
+  final end = DateTime.now().add(timeout);
+  while (!ok()) {
+    if (DateTime.now().isAfter(end)) throw TimeoutException('condition not met');
+    await Future<void>.delayed(const Duration(milliseconds: 20));
+  }
+}
+
+/// Encoder-like packets made with ffmpeg: Annex-B H.264 access units (with
+/// SPS/PPS on keyframes) and raw AAC frames, 30 fps / 48 kHz.
+Future<(List<EncodedPacket>, Uint8List)> _encoderPackets(Directory dir, int seconds) async {
+  await Process.run('ffmpeg', [
+    '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-t', '$seconds', //
+    '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-g', '30',
+    '-x264-params', 'aud=1:repeat-headers=1', '-pix_fmt', 'yuv420p', '-f', 'h264', '${dir.path}/v.h264',
+  ]);
+  await Process.run('ffmpeg', [
+    '-v', 'error', '-y', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000', '-ac', '2', '-t', '$seconds',
+    '-c:a', 'aac', '-b:a', '128k', '-f', 'adts', '${dir.path}/a.aac',
+  ]);
+  final v = File('${dir.path}/v.h264').readAsBytesSync();
+  final starts = <int>[];
+  for (var i = 0; i + 4 < v.length; i++) {
+    if (v[i] == 0 && v[i + 1] == 0 && v[i + 2] == 0 && v[i + 3] == 1 && v[i + 4] == 9) starts.add(i);
+  }
+  final aus = [for (var k = 0; k < starts.length; k++) v.sublist(starts[k], k + 1 < starts.length ? starts[k + 1] : v.length)];
+  bool idr(Uint8List au) {
+    for (var i = 0; i + 3 < au.length; i++) {
+      if (au[i] == 0 && au[i + 1] == 0 && au[i + 2] == 1 && (au[i + 3] & 0x1F) == 5) return true;
+    }
+    return false;
+  }
+
+  final a = File('${dir.path}/a.aac').readAsBytesSync();
+  final frames = <Uint8List>[];
+  Uint8List? asc;
+  for (var k = 0; k + 7 <= a.length;) {
+    final len = ((a[k + 3] & 3) << 11) | (a[k + 4] << 3) | (a[k + 5] >> 5);
+    final obj = (a[k + 2] >> 6) + 1, freq = (a[k + 2] >> 2) & 0xF, ch = ((a[k + 2] & 1) << 2) | (a[k + 3] >> 6);
+    asc ??= Uint8List.fromList([(obj << 3) | (freq >> 1), ((freq & 1) << 7) | (ch << 3)]);
+    frames.add(a.sublist(k + 7, k + len));
+    k += len;
+  }
+  final packets = <EncodedPacket>[];
+  var ai = 0;
+  for (var n = 0; n < aus.length; n++) {
+    final pts = n * 1000000 ~/ 30;
+    packets.add(EncodedPacket(isVideo: true, isConfig: false, isKeyframe: idr(aus[n]), ptsUs: pts, data: aus[n]));
+    while (ai < frames.length && ai * 1024 * 1000000 ~/ 48000 <= pts) {
+      packets.add(EncodedPacket(
+          isVideo: false, isConfig: false, isKeyframe: false, ptsUs: ai * 1024 * 1000000 ~/ 48000, data: frames[ai]));
+      ai++;
+    }
+  }
+  return (packets, asc!);
+}
+
+Map<String, dynamic> _probe(String file) {
+  final r = Process.runSync('ffprobe', ['-v', 'error', '-show_streams', '-count_frames', '-of', 'json', file]);
+  return jsonDecode('${r.stdout}') as Map<String, dynamic>;
+}
+
+void main() {
+  test('Vcast protocol: discovery reply, handshake and frames split across reads', () {
+    expect(utf8.decode(vcastDiscoveryReply('OBSpad', 48690)), 'VCAST!\n{"name":"OBSpad","port":48690,"version":1}');
+    final all = [
+      ...kVcastMagic,
+      ...vcastFrame(VcastFrameType.hello, utf8.encode('{"device":"Pixel 8","os":"Android 15"}')),
+      ...vcastFrame(VcastFrameType.videoFrame, [1, 2, 3], ptsUs: 33333),
+      ...vcastFrame(VcastFrameType.bye, const []),
+    ];
+    final r = VcastReader();
+    final got = <VcastFrame>[];
+    for (var i = 0; i < all.length; i += 5) {
+      got.addAll(r.add(all.sublist(i, i + 5 > all.length ? all.length : i + 5)));
+    }
+    expect(got.map((f) => f.type), [VcastFrameType.hello, VcastFrameType.videoFrame, VcastFrameType.bye]);
+    expect(vcastHelloDevice(got[0].payload), 'Pixel 8');
+    expect(got[1].ptsUs, 33333);
+    expect(got[1].payload, [1, 2, 3]);
+    expect(() => VcastReader().add(ascii.encode('GET / HTTP/1.1\r\n')), throwsFormatException);
+  });
+
+  test('MPEG-TS: CRC-32/MPEG-2 and 188-byte packets', () {
+    expect(crc32Mpeg(Uint8List.fromList(ascii.encode('123456789'))), 0x0376E6E7);
+    final m = TsMuxer()..videoHeaders = Uint8List.fromList([0, 0, 0, 1, 0x67, 1, 2, 3, 0, 0, 0, 1, 0x68, 4]);
+    for (final size in [1, 150, 171, 172, 183, 184, 1000]) {
+      final ts = m.video(Uint8List.fromList([0, 0, 0, 1, 0x65, ...List.filled(size, 7)]), 90000, 27000, keyframe: true);
+      expect(ts.length % 188, 0, reason: 'size $size');
+      for (var p = 0; p < ts.length; p += 188) {
+        expect(ts[p], 0x47);
+      }
+      expect(m.audio(Uint8List(size), 90000).length % 188, 0);
+    }
+  });
+
+  test('the TV stream plays in ffmpeg: H.264 + AAC, every frame decodes', () async {
+    final dir = Directory.systemTemp.createTempSync('vcast');
+    final (packets, asc) = await _encoderPackets(dir, 3);
+    final m = TsMuxer()..setAudioConfig(asc);
+    final out = BytesBuilder();
+    for (final p in packets) {
+      final t = p.ptsUs * 9 ~/ 100;
+      out.add(p.isVideo ? m.video(p.data, t + 63000, t, keyframe: p.isKeyframe) : m.audio(p.data, t + 63000));
+    }
+    File('${dir.path}/out.ts').writeAsBytesSync(out.takeBytes());
+    final streams = (_probe('${dir.path}/out.ts')['streams'] as List).cast<Map>();
+    final v = streams.firstWhere((s) => s['codec_type'] == 'video');
+    final a = streams.firstWhere((s) => s['codec_type'] == 'audio');
+    expect((v['codec_name'], v['width'], v['height']), ('h264', 640, 360));
+    expect(int.parse('${v['nb_read_frames']}'), 90);
+    expect((a['codec_name'], a['sample_rate'], a['channels']), ('aac', '48000', 2));
+    expect(int.parse('${a['nb_read_frames']}'), greaterThan(130));
+    final err = Process.runSync('ffmpeg', ['-v', 'error', '-i', '${dir.path}/out.ts', '-f', 'null', '-']).stderr;
+    expect('$err'.trim(), isEmpty);
+    dir.deleteSync(recursive: true);
+  }, skip: _hasFfmpeg ? false : 'ffmpeg with libx264 not installed');
+
+  test('Cast Program to a TV: finds Vcast\'s fake DLNA TV, it plays the stream, Stop stops it', () async {
+    final dir = Directory.systemTemp.createTempSync('vcasttv');
+    // The fake TV pulls the stream with ffmpeg directly, like a TV (no proxy).
+    final tv = await Process.start('python3', ['$_vcast/tests/fake_renderer.py', '${dir.path}/tv.ts', '${dir.path}/tv.log'],
+        environment: {'http_proxy': '', 'HTTP_PROXY': '', 'no_proxy': '*', 'NO_PROXY': '*'});
+    final caster = VcastCaster();
+    var keyframes = 0;
+    caster.onWantKeyframe = () => keyframes++;
+    try {
+      await until(() => File('${dir.path}/tv.log').existsSync());
+      await caster.search();
+      final d = caster.devices.firstWhere((d) => d.name == 'Vcast Fake TV');
+      expect((d.manufacturer, d.model), ('Test & Co', 'FakeTV 9000'));
+
+      final (packets, asc) = await _encoderPackets(dir, 8);
+      caster.push(EncodedPacket(isVideo: false, isConfig: true, isKeyframe: false, ptsUs: 0, data: asc));
+      await caster.castTo(d);
+      expect(caster.error, isNull);
+      expect(caster.active, isTrue);
+      await until(() => caster.viewers == 1);
+      expect(keyframes, 1);
+      // Real time, like the encoder.
+      final start = DateTime.now();
+      for (final p in packets) {
+        final due = start.add(Duration(microseconds: p.ptsUs));
+        final wait = due.difference(DateTime.now());
+        if (wait > Duration.zero) await Future<void>.delayed(wait);
+        caster.push(p);
+      }
+      await caster.stopCasting(d);
+      expect(caster.active, isFalse);
+      final log = File('${dir.path}/tv.log').readAsStringSync();
+      expect(log, contains('PLAY'));
+      expect(log, contains('STOP'));
+      await until(() => _probe('${dir.path}/tv.ts')['streams'] != null, timeout: const Duration(seconds: 5));
+      final streams = (_probe('${dir.path}/tv.ts')['streams'] as List).cast<Map>();
+      expect(streams.map((s) => s['codec_name']).toSet(), {'h264', 'aac'});
+      expect(int.parse('${streams.firstWhere((s) => s['codec_type'] == 'video')['nb_read_frames']}'), greaterThan(60));
+    } finally {
+      await caster.stopAll();
+      tv.kill();
+      dir.deleteSync(recursive: true);
+    }
+  }, skip: _hasTools && _hasFfmpeg ? false : 'Vcast test tools or ffmpeg not available');
+
+  test('Vcast Screen Receiver: Vcast\'s fake Android sender finds OBSpad and casts its screen and sound', () async {
+    final dir = Directory.systemTemp.createTempSync('vcastrx');
+    final decoder = FakeDecoder();
+    final rx = VcastReceiverService(decoder: decoder);
+    rx.sync({'s1': 'OBSpad'});
+    try {
+      await until(() => rx.feed('s1')!.port != 0);
+      expect(rx.feed('s1')!.textureId, 42);
+      await Future<void>.delayed(const Duration(milliseconds: 200)); // discovery socket bound
+      final r = await Process.run('python3', ['$_vcast/tests/fake_android_sender.py', dir.path, '2'])
+          .timeout(const Duration(seconds: 60));
+      expect(r.exitCode, 0, reason: '${r.stdout}${r.stderr}');
+      expect('${r.stdout}', contains('HANDSHAKE VCAST/1 OK OBSpad'));
+      expect(decoder.calls.where((c) => c.startsWith('videoConfig s1')), isNotEmpty);
+      expect(decoder.calls.where((c) => c.startsWith('video s1')).length, greaterThanOrEqualTo(55));
+      expect(decoder.calls.where((c) => c.startsWith('video s1') && c.endsWith(' key')), isNotEmpty);
+      expect(decoder.calls, contains('audioConfig s1 17,144'));
+      expect(decoder.calls.where((c) => c.startsWith('audio s1')).length, greaterThan(80));
+      // BYE: back to waiting.
+      await until(() => rx.feed('s1')!.state == VcastReceiverState.waiting);
+    } finally {
+      rx.sync({});
+      rx.dispose();
+      dir.deleteSync(recursive: true);
+    }
+  }, skip: _hasTools && _hasFfmpeg ? false : 'Vcast test tools or ffmpeg not available');
+}

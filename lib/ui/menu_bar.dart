@@ -20,6 +20,7 @@ import 'stats_window.dart';
 import 'filters_panel.dart';
 import 'projector_menu.dart';
 import 'update_prompt.dart';
+import 'vcast_ui.dart';
 import 'video_call.dart';
 import 'item_menu.dart';
 import 'plugins_screen.dart';
@@ -214,6 +215,8 @@ class ObsMenuBar extends StatelessWidget {
           menuChildren: [
             item('Plugins', () => openPlugins(context), icon: Icons.extension_outlined),
             item('Docking Station & Screen', () => showDockSheet(context), icon: Icons.desktop_windows_outlined),
+            item('Cast Program to a TV (Vcast)…', () => showVcastCastSheet(context),
+                icon: Icons.connected_tv, key: const ValueKey('menu-vcast')),
             item('Send to a Video Call…', () => showVideoCallSheet(context),
                 icon: Icons.video_call_outlined, key: const ValueKey('menu-video-call')),
           ],

@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
+import '../vcast/vcast_receiver.dart';
 import '../teleport/teleport_input.dart';
 import '../app_scope.dart';
 import '../browser/browser_source.dart';
@@ -180,6 +181,8 @@ class SourceRenderer extends StatelessWidget {
         return _NdiInputSource(source: source, fit: _boxFit(fit), showPlaceholder: showPlaceholder);
       case SourceType.rtmpInput:
         return _RtmpInputSource(source: source, fit: _boxFit(fit), showPlaceholder: showPlaceholder);
+      case SourceType.vcastReceiver:
+        return _VcastReceiverSource(source: source, fit: _boxFit(fit), showPlaceholder: showPlaceholder);
       case SourceType.teleportInput:
         return _TeleportInputSource(source: source, fit: _boxFit(fit), showPlaceholder: showPlaceholder);
       case SourceType.screen:
@@ -672,6 +675,59 @@ class _TeleportInputSource extends StatelessWidget {
             final img = feed.image;
             if (img == null) return placeholder();
             return RawImage(image: img, fit: fit, filterQuality: FilterQuality.medium);
+          },
+        );
+      },
+    );
+  }
+}
+
+/// A phone casting with the Vcast app: the hardware decoder's texture.
+class _VcastReceiverSource extends StatelessWidget {
+  const _VcastReceiverSource({required this.source, required this.fit, required this.showPlaceholder});
+
+  final Source source;
+  final BoxFit fit;
+  final bool showPlaceholder;
+
+  @override
+  Widget build(BuildContext context) {
+    final service = AppScope.of(context).liveInputs.vcast;
+    return ListenableBuilder(
+      listenable: service,
+      builder: (context, _) {
+        final feed = service.feed(source.id);
+        Widget placeholder() {
+          if (!showPlaceholder) return const ColoredBox(color: Colors.black);
+          final String hint;
+          if (!service.supported) {
+            hint = 'Vcast works in the Android and iPad apps';
+          } else if (feed == null) {
+            hint = 'Shown on Program or Preview to receive';
+          } else if (feed.state == VcastReceiverState.live) {
+            hint = feed.message ?? 'Receiving from ${feed.device ?? feed.from ?? 'the phone'}…';
+          } else {
+            hint = feed.message ?? 'Cast to "${feed.name}" from the Vcast app';
+          }
+          return SourcePlaceholder(icon: Icons.cast_connected, label: source.name, hint: hint);
+        }
+
+        if (feed == null) return placeholder();
+        return ListenableBuilder(
+          listenable: feed,
+          builder: (context, _) {
+            final tid = feed.textureId;
+            if (tid == null || feed.state != VcastReceiverState.live || feed.width == 0) return placeholder();
+            return ClipRect(
+              child: FittedBox(
+                fit: fit,
+                child: SizedBox(
+                  width: feed.width.toDouble(),
+                  height: feed.height.toDouble(),
+                  child: Texture(textureId: tid),
+                ),
+              ),
+            );
           },
         );
       },

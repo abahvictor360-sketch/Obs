@@ -9,6 +9,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import '../vcast/vcast_caster.dart';
 import '../teleport/teleport_output.dart';
 import '../core/models.dart';
 import '../core/studio_controller.dart';
@@ -27,10 +28,24 @@ enum OutputStatus { idle, starting, active, reconnecting, stopping }
 /// One encoder is shared by the stream and the recording; each has its own
 /// [AvPackager] so they can start/stop independently.
 class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
-  OutputEngine({required this.studio, EncoderBackend? backend, NdiOutputSink? ndi, TeleportOutput? teleport})
+  OutputEngine({required this.studio, EncoderBackend? backend, NdiOutputSink? ndi, TeleportOutput? teleport, VcastCaster? vcast})
       : backend = backend ?? MethodChannelEncoder() {
     this.ndi = ndi ?? createNdiOutput(onChanged: notifyListeners);
     this.teleport = teleport ?? TeleportOutput();
+    this.vcast = vcast ?? VcastCaster();
+    this.vcast
+      ..onStart = (() async {
+        await _ensureEncoder();
+        this.vcast.primeConfig(_videoConfig, _audioConfig);
+        _updateWakelock();
+        notifyListeners();
+      })
+      ..onStop = (() async {
+        await _maybeStopEncoder();
+        _updateWakelock();
+        notifyListeners();
+      })
+      ..onWantKeyframe = (() => this.backend.requestKeyframe().catchError((_) {}));
     studio.addListener(_onStudioChanged);
   }
 
@@ -44,6 +59,9 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
   String? ndiName;
   String? ndiGroups;
   StreamSubscription<PcmChunk>? _pcmSub;
+
+  /// Vcast: the Program cast to TVs and players (DLNA + MPEG-TS link).
+  late final VcastCaster vcast;
 
   /// Teleport program output (built-in "Teleport Output" plugin).
   late final TeleportOutput teleport;
@@ -715,7 +733,9 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _maybeStopEncoder() async {
-    if (!_encoderRunning || isStreaming || isRecording || ndiActive || teleportActive || replayActive) return;
+    if (!_encoderRunning || isStreaming || isRecording || ndiActive || teleportActive || replayActive || vcast.active) {
+      return;
+    }
     await _stopEncoderNow();
   }
 
@@ -743,6 +763,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       }
     }
     _toStream(p);
+    vcast.push(p);
     _recordPackager?.push(p);
     if (replayActive) _keepForReplay(p);
   }
@@ -1041,6 +1062,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       if (isRecording) 'Recording',
       if (ndiActive) 'NDI',
       if (teleportActive) 'Teleport',
+      if (vcast.active) 'Casting to TV',
       if (replayActive) 'Replay buffer',
     ];
     final text = parts.isEmpty ? null : parts.join(' · ');
@@ -1048,7 +1070,8 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       _liveText = text;
       backend.setLiveOutput(text).catchError((_) {});
     }
-    final on = (isStreaming || isRecording || ndiActive || teleportActive || replayActive || _externalPresenting) &&
+    final on = (isStreaming || isRecording || ndiActive || teleportActive || replayActive || vcast.active ||
+            _externalPresenting) &&
         studio.settings.keepScreenOn;
     WakelockPlus.toggle(enable: on).catchError((_) {});
   }
@@ -1081,6 +1104,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     _jpegSub?.cancel();
     if (ndiActive) ndi.stop();
     teleport.stop();
+    vcast.stopAll();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

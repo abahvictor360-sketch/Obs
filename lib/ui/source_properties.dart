@@ -16,6 +16,7 @@ import 'media_link.dart';
 import 'source_settings_more.dart';
 import 'live_input_settings.dart';
 import 'theme.dart';
+import 'vcast_ui.dart';
 
 /// Properties / Transform / Filters for one scene item, in a sheet that
 /// leaves the canvas visible so changes can be seen live. The source itself
@@ -203,6 +204,7 @@ IconData sourceIcon(SourceType t) => switch (t) {
       SourceType.ndiInput => Icons.settings_input_antenna,
       SourceType.rtmpInput => Icons.phone_android,
       SourceType.teleportInput => Icons.wifi_tethering,
+      SourceType.vcastReceiver => Icons.cast_connected,
       SourceType.image => Icons.image_outlined,
       SourceType.imageSlideShow => Icons.collections_outlined,
       SourceType.media => Icons.movie_outlined,
@@ -266,6 +268,8 @@ class _SourceSettingsTab extends StatelessWidget {
         children.add(RtmpInputSettings(source: source));
       case SourceType.teleportInput:
         children.add(TeleportInputSettings(source: source));
+      case SourceType.vcastReceiver:
+        children.add(VcastReceiverSettings(source: source));
       case SourceType.image:
       case SourceType.media:
         final isImage = source.type == SourceType.image;

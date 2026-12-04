@@ -45,6 +45,7 @@ enum SourceType {
   /// OBS, GoPro, another OBSpad), with its sound.
   rtmpInput('Phone / Encoder (RTMP / SRT)'),
   teleportInput('Teleport (OBS / OBSpad)'),
+  vcastReceiver('Vcast Screen Receiver'),
   image('Image'),
 
   /// Several images shown one after another with a transition.
@@ -83,7 +84,8 @@ enum SourceType {
       this == SourceType.screen ||
       this == SourceType.ndiInput ||
       this == SourceType.rtmpInput ||
-      this == SourceType.teleportInput;
+      this == SourceType.teleportInput ||
+      this == SourceType.vcastReceiver;
 
   /// Sound that can be delayed with an audio sync offset.
   bool get hasSyncOffset =>
@@ -91,11 +93,15 @@ enum SourceType {
       this == SourceType.media ||
       this == SourceType.ndiInput ||
       this == SourceType.rtmpInput ||
-      this == SourceType.teleportInput;
+      this == SourceType.teleportInput ||
+      this == SourceType.vcastReceiver;
 
   /// Sources that arrive over the network with their own sound.
   bool get isLiveInput =>
-      this == SourceType.ndiInput || this == SourceType.rtmpInput || this == SourceType.teleportInput;
+      this == SourceType.ndiInput ||
+      this == SourceType.rtmpInput ||
+      this == SourceType.teleportInput ||
+      this == SourceType.vcastReceiver;
 
   static SourceType fromName(String name) =>
       SourceType.values.firstWhere((t) => t.name == name, orElse: () => SourceType.color);
@@ -208,6 +214,11 @@ class SourceDefaults {
         return {
           'ndiName': '', // "MACHINE (Source)" as NDI lists it
           'lowBandwidth': false, // NDI's preview stream: less Wi-Fi and CPU
+        };
+      case SourceType.vcastReceiver:
+        return {
+          // The name phones see in the Vcast app.
+          'receiverName': 'OBSpad',
         };
       case SourceType.teleportInput:
         return {

@@ -16,7 +16,7 @@ Future<void> Function()? debugExitOverride;
 Future<void> exitApp(BuildContext context) async {
   final scope = AppScope.of(context);
   final out = scope.output;
-  final busy = out.isStreaming || out.isRecording || out.ndiActive || out.teleportActive;
+  final busy = out.isStreaming || out.isRecording || out.ndiActive || out.teleportActive || out.vcast.active;
   final ok = await confirm(
     context,
     title: 'Exit OBSpad?',
@@ -26,6 +26,7 @@ Future<void> exitApp(BuildContext context) async {
             if (out.isRecording) 'recording',
             if (out.ndiActive) 'sending NDI',
             if (out.teleportActive) 'sending Teleport',
+            if (out.vcast.active) 'casting to a TV',
           ].join(' and ')}. Exiting stops ${out.isStreaming || out.isRecording ? 'it' : 'sending'}'
             '${out.isRecording ? ' and saves the recording' : ''}. Your scenes and settings are saved.'
         : 'Your scenes and settings are saved.',
@@ -43,6 +44,7 @@ Future<void> exitApp(BuildContext context) async {
   if (out.isRecording) await safely(out.stopRecording);
   if (out.ndiActive) await safely(out.stopNdi);
   if (out.teleportActive) await safely(out.stopTeleport);
+  if (out.vcast.active) await safely(out.vcast.stopAll);
   await safely(scope.studio.save);
   if (debugExitOverride != null) return debugExitOverride!();
   if (kIsWeb) return;

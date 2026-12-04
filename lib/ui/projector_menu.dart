@@ -9,6 +9,7 @@ import '../devices/device_service.dart';
 import '../render/multiview.dart';
 import '../render/program_view.dart';
 import 'theme.dart';
+import 'vcast_ui.dart';
 import 'video_call.dart';
 
 /// Long-press on the Program: choose where to send it, like OBS's
@@ -87,6 +88,11 @@ Future<void> showProjectorMenu(BuildContext context, Offset globalPosition) asyn
         ],
       ],
       const PopupMenuDivider(),
+      entry('Cast to a TV (Vcast)…', () => showVcastCastSheet(context),
+          icon: Icons.connected_tv, key: const ValueKey('projector-vcast'),
+          subtitle: scope.output.vcast.active
+              ? 'Casting · ${scope.output.vcast.viewers} watching'
+              : 'Smart TVs (DLNA), Vcast TV, VLC'),
       entry('Video call…', () => showVideoCallSheet(context),
           icon: Icons.video_call_outlined, key: const ValueKey('projector-video-call'),
           subtitle: 'Zoom, Google Meet, WhatsApp, Telegram'),

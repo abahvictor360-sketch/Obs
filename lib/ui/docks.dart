@@ -464,7 +464,8 @@ class _MixerChannel extends StatelessWidget {
       SourceType.media => scope.output.mediaLevels[source.id] ??
           (scope.media.controllerFor(source.id)?.value.isPlaying ?? false ? scope.output.outputLevel : null),
       SourceType.audioOutput => scope.output.outputLevel,
-      SourceType.ndiInput || SourceType.rtmpInput || SourceType.teleportInput => scope.output.mediaLevels[source.id],
+      SourceType.ndiInput || SourceType.rtmpInput || SourceType.teleportInput || SourceType.vcastReceiver =>
+        scope.output.mediaLevels[source.id],
       SourceType.screen => scope.output.screenState.active ? scope.output.outputLevel : null,
       _ => null,
     };

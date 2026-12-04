@@ -10,6 +10,10 @@
 include: package:flutter_lints/flutter.yaml
 
 analyzer:
+  errors:
+    # Flutter 3.47+ moves Material to package:material_ui; migrating is a
+    # separate change, so the deprecation notice doesn't fail CI meanwhile.
+    deprecated_member_use: ignore
   exclude:
     - build/**
     - android/**
