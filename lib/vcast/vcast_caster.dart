@@ -4,12 +4,15 @@ import 'package:flutter/foundation.dart';
 
 import '../output/codec_utils.dart';
 import '../output/encoder_backend.dart';
+import 'fmp4.dart';
 import 'ts_muxer.dart';
 import 'vcast_cast.dart';
 
 /// "Cast Program to" a TV with Vcast: muxes the encoder's H.264 + AAC into a
 /// live MPEG-TS, serves it over HTTP and drives the TVs over DLNA. Several
-/// TVs can play at once, plus players opening the link (VLC, Kodi).
+/// TVs can play at once, plus players opening the link (VLC, Kodi) and web
+/// browsers (fragmented MP4, or motion JPEG).
+///
 /// The decoder buffer a TV is given: 0.1 s in 90 kHz units.
 const kPtsDelay90k = 9000;
 
@@ -17,11 +20,37 @@ class VcastCaster extends ChangeNotifier {
   VcastCaster({Dlna? dlna, VcastStreamServer? server})
       : dlna = dlna ?? Dlna(),
         server = server ?? VcastStreamServer() {
-    this.server.onViewers = (n) {
-      if (n > _lastViewers) onWantKeyframe?.call();
-      _lastViewers = n;
-      notifyListeners();
-    };
+    this.server
+      ..mp4Init = (() => _fmp4.ready ? _fmp4.initSegment() : null)
+      ..mp4Codecs = (() => _fmp4.codecs)
+      ..onViewers = (n) {
+        if (n > _lastViewers) onWantKeyframe?.call();
+        _lastViewers = n;
+        final jpeg = this.server.viewersOf(VcastViewerKind.mjpeg) > 0;
+        if (jpeg != _wantJpeg) {
+          _wantJpeg = jpeg;
+          onWantJpeg?.call(jpeg);
+        }
+        notifyListeners();
+      };
+  }
+
+  final _fmp4 = Fmp4Muxer();
+  bool _wantJpeg = false;
+
+  /// Browsers on motion JPEG are watching: the encoder should (or no longer
+  /// needs to) make JPEG pictures, which come back through [pushJpeg].
+  void Function(bool want)? onWantJpeg;
+
+  /// The address web browsers open (the Program, full screen).
+  String webUrl([String? forIp]) {
+    final host = forIp == null ? (addresses.isEmpty ? '<tablet IP>' : addresses.first) : pickLocalAddress(addresses, forIp);
+    return 'http://$host:${server.port}/';
+  }
+
+  /// A JPEG picture of the Program for motion-JPEG browsers.
+  void pushJpeg(Uint8List jpeg) {
+    if (active && _wantJpeg) server.sendJpeg(jpeg);
   }
 
   final Dlna dlna;
@@ -148,8 +177,10 @@ class VcastCaster extends ChangeNotifier {
         // or recording started at another size): keep the TV's clock going.
         if (_basePtsUs != null && !listEquals(_mux.videoHeaders, p.data)) _rebase = true;
         _mux.videoHeaders = Uint8List.fromList(p.data);
+        _setMp4(() => _fmp4.setVideoConfig(p.data));
       } else {
         _mux.setAudioConfig(p.data);
+        _setMp4(() => _fmp4.setAudioConfig(p.data));
       }
       return;
     }
@@ -165,12 +196,23 @@ class VcastCaster extends ChangeNotifier {
     // Show each frame 0.1 s after the clock (PCR): just enough for the TV's
     // decoder, like Vcast for OBS. More only adds delay.
     final pts = t90 + kPtsDelay90k;
+    final ts = server.viewersOf(VcastViewerKind.ts) > 0;
+    final mp4 = server.viewersOf(VcastViewerKind.mp4) > 0 && _fmp4.ready;
     if (p.isVideo) {
       final key = p.isKeyframe || H264.splitAnnexB(p.data).any((n) => H264.nalType(n) == H264.nalIdr);
-      server.send(_mux.video(p.data, pts, t90, keyframe: key), keyframe: key, video: true);
+      if (ts) server.send(_mux.video(p.data, pts, t90, keyframe: key), keyframe: key, video: true);
+      if (mp4) server.sendMp4(_fmp4.video(p.data, t90, keyframe: key), keyframe: key, video: true);
     } else {
-      server.send(_mux.audio(p.data, pts), keyframe: false, video: false);
+      if (ts) server.send(_mux.audio(p.data, pts), keyframe: false, video: false);
+      if (mp4 && _fmp4.hasAudio) server.sendMp4(_fmp4.audio(p.data, rel), keyframe: false, video: false);
     }
+  }
+
+  /// Updates the browsers' init segment; if it changed, they reconnect.
+  void _setMp4(void Function() update) {
+    final before = _fmp4.initVersion, wasReady = _fmp4.ready;
+    update();
+    if (wasReady && _fmp4.initVersion != before) server.resetMp4();
   }
 
   /// Gives the stored codec config when casting starts mid-stream.

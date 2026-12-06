@@ -9,6 +9,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'web_viewer.dart';
+
 const _ssdpGroup = '239.255.255.250';
 const _ssdpPort = 1900;
 const kVcastStreamPath = '/stream.ts';
@@ -263,8 +265,12 @@ class Dlna {
   Future<void> stop(DlnaDevice d) => _soap(d, 'Stop', '<InstanceID>0</InstanceID>');
 }
 
+/// What a viewer receives: MPEG-TS (TVs, VLC), fragmented MP4 (web
+/// browsers) or motion JPEG (browsers without Media Source Extensions).
+enum VcastViewerKind { ts, mp4, mjpeg }
+
 class _Viewer {
-  _Viewer(this.socket, this.peer) {
+  _Viewer(this.socket, this.peer, [this.kind = VcastViewerKind.ts]) {
     socket.setOption(SocketOption.tcpNoDelay, true);
     // A small send buffer, so a slow TV backs up here, where we can see it and
     // skip ahead, instead of seconds of video piling up in the network stack.
@@ -283,6 +289,7 @@ class _Viewer {
 
   final Socket socket;
   final String peer;
+  final VcastViewerKind kind;
   final _queue = Queue<(Uint8List, DateTime)>();
   final _closed = Completer<void>();
   late final Future<void> done;
@@ -348,6 +355,18 @@ class VcastStreamServer {
 
   int get viewers => _viewers.length;
 
+  /// Viewers of each kind (TVs and VLC; web browsers; motion JPEG).
+  int viewersOf(VcastViewerKind k) => _viewers.where((v) => v.kind == k).length;
+
+  /// The fragmented MP4 init segment and its codecs, once the encoder has
+  /// sent its config (null until then).
+  Uint8List? Function()? mp4Init;
+  String Function()? mp4Codecs;
+  DateTime _lastJpeg = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Motion JPEG frames at most this often (Wi-Fi friendly).
+  static const kJpegInterval = Duration(milliseconds: 66);
+
   /// Bytes waiting to go out to all viewers (stays under ~0.4 s of video).
   int get queuedBytes => _viewers.fold(0, (n, v) => n + v.queuedBytes);
   bool get running => _server != null;
@@ -408,31 +427,55 @@ class VcastStreamServer {
           'transferMode.dlna.org: Streaming\r\n'
           '$features'
           'Connection: close\r\n\r\n'));
-      final v = _Viewer(socket, req.connectionInfo?.remoteAddress.address ?? '');
-      _viewers.add(v);
-      onViewers?.call(_viewers.length);
-      socket.listen((_) {}, onError: (_) => _drop(v), onDone: () => _drop(v), cancelOnError: true);
-      v.done.whenComplete(() => _drop(v));
+      _addViewer(socket, req, VcastViewerKind.ts);
+    } else if (path == '/live.mp4') {
+      final init = mp4Init?.call();
+      if (init == null) {
+        // The encoder is still starting: the page retries.
+        res.statusCode = HttpStatus.serviceUnavailable;
+        res.headers.set('Retry-After', '1');
+        await res.close();
+        return;
+      }
+      final socket = await res.detachSocket(writeHeaders: false);
+      socket.add(ascii.encode('HTTP/1.1 200 OK\r\n'
+          'Server: OBSpad Vcast\r\n'
+          'Content-Type: video/mp4\r\n'
+          'X-Codecs: ${mp4Codecs?.call() ?? ''}\r\n'
+          'Cache-Control: no-cache, no-store\r\n'
+          'Connection: close\r\n\r\n'));
+      _addViewer(socket, req, VcastViewerKind.mp4).add(init);
+    } else if (path == '/live.mjpg') {
+      final socket = await res.detachSocket(writeHeaders: false);
+      socket.add(ascii.encode('HTTP/1.1 200 OK\r\n'
+          'Server: OBSpad Vcast\r\n'
+          'Content-Type: multipart/x-mixed-replace; boundary=vcastframe\r\n'
+          'Cache-Control: no-cache, no-store\r\n'
+          'Connection: close\r\n\r\n'));
+      _addViewer(socket, req, VcastViewerKind.mjpeg).waitKey = false;
     } else if (path == '/vcast.m3u' || path == '/vcast.m3u8') {
       res.headers.contentType = ContentType('audio', 'x-mpegurl');
       if (!head) res.write('#EXTM3U\n#EXTINF:-1,$title (Vcast)\n$url\n');
       await res.close();
-    } else if (path == '/' || path == '/index.html') {
-      res.headers.contentType = ContentType.html;
-      if (!head) {
-        res.write('<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" '
-            'content="width=device-width, initial-scale=1"><title>Vcast</title><style>body{font-family:sans-serif;'
-            'max-width:40em;margin:2em auto;padding:0 1em;line-height:1.5}code{background:#eee;padding:.2em .4em;'
-            'border-radius:4px;word-break:break-all}</style></head><body><h1>Vcast</h1>'
-            '<p>${xmlEscape(title)} is casting live on this network.</p>'
-            '<p>Open this address in VLC, Kodi, or your TV\'s media player app:</p><p><code>${xmlEscape(url)}</code></p>'
-            '<p><a href="/vcast.m3u">Download playlist (.m3u)</a></p></body></html>');
-      }
+    } else if (path == '/' || path == '/index.html' || path == '/watch') {
+      res.headers
+        ..contentType = ContentType.html
+        ..set('Cache-Control', 'no-cache');
+      if (!head) res.write(vcastViewerPage(title, url));
       await res.close();
     } else {
       res.statusCode = HttpStatus.notFound;
       await res.close();
     }
+  }
+
+  _Viewer _addViewer(Socket socket, HttpRequest req, VcastViewerKind kind) {
+    final v = _Viewer(socket, req.connectionInfo?.remoteAddress.address ?? '', kind);
+    _viewers.add(v);
+    onViewers?.call(_viewers.length);
+    socket.listen((_) {}, onError: (_) => _drop(v), onDone: () => _drop(v), cancelOnError: true);
+    v.done.whenComplete(() => _drop(v));
+    return v;
   }
 
   void _drop(_Viewer v) {
@@ -441,9 +484,42 @@ class VcastStreamServer {
     onViewers?.call(_viewers.length);
   }
 
-  /// Sends a muxed access unit to every viewer.
-  void send(Uint8List ts, {required bool keyframe, required bool video}) {
+  /// Sends a muxed access unit to every TV / player (MPEG-TS).
+  void send(Uint8List ts, {required bool keyframe, required bool video}) =>
+      _send(VcastViewerKind.ts, ts, keyframe: keyframe, video: video);
+
+  /// Sends a fragmented MP4 fragment to every web browser.
+  void sendMp4(Uint8List fragment, {required bool keyframe, required bool video}) =>
+      _send(VcastViewerKind.mp4, fragment, keyframe: keyframe, video: video);
+
+  /// Sends a JPEG picture to browsers on motion JPEG (at most ~15 a second).
+  void sendJpeg(Uint8List jpeg) {
+    final now = DateTime.now();
+    if (now.difference(_lastJpeg) < kJpegInterval) return;
+    _lastJpeg = now;
+    final part = BytesBuilder(copy: false)
+      ..add(ascii.encode('--vcastframe\r\nContent-Type: image/jpeg\r\nContent-Length: ${jpeg.length}\r\n\r\n'))
+      ..add(jpeg)
+      ..add(const [13, 10]);
+    final bytes = part.takeBytes();
     for (final v in List.of(_viewers)) {
+      if (v.kind != VcastViewerKind.mjpeg) continue;
+      // Behind: this picture is skipped (the next one replaces it anyway).
+      if (v.busy) continue;
+      v.add(bytes);
+    }
+  }
+
+  /// The browsers' init segment changed (new picture size): reconnect them.
+  void resetMp4() {
+    for (final v in List.of(_viewers)) {
+      if (v.kind == VcastViewerKind.mp4) _drop(v);
+    }
+  }
+
+  void _send(VcastViewerKind kind, Uint8List data, {required bool keyframe, required bool video}) {
+    for (final v in List.of(_viewers)) {
+      if (v.kind != kind) continue;
       if (v.waitKey) {
         if (!(video && keyframe)) continue;
         v.waitKey = false;
@@ -453,7 +529,7 @@ class VcastStreamServer {
         v.waitKey = true;
         continue;
       }
-      v.add(ts);
+      v.add(data);
     }
   }
 

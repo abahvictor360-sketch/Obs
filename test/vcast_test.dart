@@ -7,7 +7,9 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:obs_tablet/live/mpegts.dart' show H264Packer;
 import 'package:obs_tablet/output/encoder_backend.dart';
+import 'package:obs_tablet/vcast/fmp4.dart';
 import 'package:obs_tablet/vcast/ts_muxer.dart';
 import 'package:obs_tablet/vcast/vcast_cast.dart';
 import 'package:obs_tablet/vcast/vcast_caster.dart';
@@ -83,6 +85,27 @@ Future<(List<EncodedPacket>, Uint8List)> _encoderPackets(Directory dir, int seco
     }
   }
   return (packets, asc!);
+}
+
+
+/// The encoder's video config packet: SPS + PPS (Annex B) from a keyframe.
+EncodedPacket _videoConfig(List<EncodedPacket> packets) {
+  final key = packets.firstWhere((p) => p.isVideo && p.isKeyframe).data;
+  final b = BytesBuilder();
+  for (final n in H264Packer.nalUnits(key)) {
+    final t = n[0] & 0x1F;
+    if (t == 7 || t == 8) b.add([0, 0, 0, 1, ...n]);
+  }
+  return EncodedPacket(isVideo: true, isConfig: true, isKeyframe: false, ptsUs: 0, data: b.takeBytes());
+}
+
+/// Headless Chromium (Playwright) for the web viewer tests.
+bool get _hasBrowser {
+  try {
+    return Process.runSync('node', ['-e', "require('playwright')"]).exitCode == 0;
+  } catch (_) {
+    return false;
+  }
 }
 
 Map<String, dynamic> _probe(String file) {
@@ -207,6 +230,117 @@ void main() {
       await server.stop();
     }
   });
+
+  test('fragmented MP4 for web browsers: ffmpeg reads every frame, sound included', () async {
+    final dir = Directory.systemTemp.createTempSync('vcastmp4');
+    final (packets, asc) = await _encoderPackets(dir, 3);
+    final m = Fmp4Muxer()
+      ..setVideoConfig(_videoConfig(packets).data)
+      ..setAudioConfig(asc);
+    expect((m.width, m.height), (640, 360));
+    expect(m.codecs, matches(RegExp(r'^avc1\.[0-9a-f]{6},mp4a\.40\.2$')));
+    final out = BytesBuilder()..add(m.initSegment());
+    for (final p in packets) {
+      out.add(p.isVideo ? m.video(p.data, p.ptsUs * 9 ~/ 100, keyframe: p.isKeyframe) : m.audio(p.data, p.ptsUs));
+    }
+    File('${dir.path}/out.mp4').writeAsBytesSync(out.takeBytes());
+    final streams = (_probe('${dir.path}/out.mp4')['streams'] as List).cast<Map>();
+    final v = streams.firstWhere((s) => s['codec_type'] == 'video');
+    final a = streams.firstWhere((s) => s['codec_type'] == 'audio');
+    expect((v['codec_name'], v['width'], v['height']), ('h264', 640, 360));
+    expect(int.parse('${v['nb_read_frames']}'), 90);
+    expect((a['codec_name'], a['sample_rate'], a['channels']), ('aac', '48000', 2));
+    final err = Process.runSync('ffmpeg', ['-v', 'error', '-i', '${dir.path}/out.mp4', '-f', 'null', '-']).stderr;
+    expect('$err'.trim(), isEmpty);
+    dir.deleteSync(recursive: true);
+  }, skip: _hasFfmpeg ? false : 'ffmpeg with libx264 not installed');
+
+  test('web browser viewer: Chromium plays the Program live (H.264 + sound), and motion JPEG as a fallback', () async {
+    final dir = Directory.systemTemp.createTempSync('vcastweb');
+    final (packets, asc) = await _encoderPackets(dir, 10);
+    await Process.run('ffmpeg', [
+      '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=1', '-frames:v', '1', '${dir.path}/p.jpg' //
+    ]);
+    final jpeg = File('${dir.path}/p.jpg').readAsBytesSync();
+    final caster = VcastCaster();
+    var keyframes = 0;
+    caster.onWantKeyframe = () => keyframes++;
+    final script = File('${dir.path}/view.js')..writeAsStringSync(r"""
+const {chromium} = require('playwright');
+(async () => {
+  const [url, mode] = process.argv.slice(2);
+  const b = await chromium.launch({args: ['--autoplay-policy=no-user-gesture-required']});
+  const p = await b.newPage({viewport: {width: 960, height: 540}});
+  const errors = [];
+  p.on('pageerror', e => errors.push(String(e)));
+  await p.goto(url);
+  const snap = () => p.evaluate(() => {
+    const v = document.getElementById('v'), m = document.getElementById('m'), b = v.buffered;
+    return {t: v.currentTime, w: v.videoWidth, h: v.videoHeight, paused: v.paused, ready: v.readyState,
+      lag: b.length ? b.end(b.length - 1) - v.currentTime : -1, img: m.naturalWidth,
+      audio: v.mozHasAudio || v.webkitAudioDecodedByteCount > 0 || (v.audioTracks && v.audioTracks.length > 0) || false,
+      msg: document.getElementById('msg').style.display};
+  });
+  await p.waitForTimeout(4000);
+  const a = await snap();
+  await p.waitForTimeout(2000);
+  const z = await snap();
+  await p.screenshot({path: process.argv[4]});
+  console.log(JSON.stringify({a, z, errors}));
+  await b.close();
+})();
+""");
+    try {
+      await caster.setLink(true);
+      caster.push(_videoConfig(packets));
+      caster.push(EncodedPacket(isVideo: false, isConfig: true, isKeyframe: false, ptsUs: 0, data: asc));
+      final base = 'http://127.0.0.1:${caster.server.port}/';
+
+      // Feed like the encoder (real time, looping) while Chromium watches.
+      var feeding = true;
+      Future<void> feed() async {
+        var loop = 0;
+        while (feeding) {
+          final start = DateTime.now();
+          for (final p in packets) {
+            if (!feeding) break;
+            final due = start.add(Duration(microseconds: p.ptsUs));
+            final wait = due.difference(DateTime.now());
+            if (wait > Duration.zero) await Future<void>.delayed(wait);
+            caster.push(EncodedPacket(
+                isVideo: p.isVideo, isConfig: false, isKeyframe: p.isKeyframe,
+                ptsUs: p.ptsUs + loop * 10000000, data: p.data));
+            if (p.isVideo && caster.server.viewersOf(VcastViewerKind.mjpeg) > 0) caster.pushJpeg(jpeg);
+          }
+          loop++;
+        }
+      }
+
+      final feeder = feed();
+      final r = await Process.run('node', [script.path, base, 'mse', '${dir.path}/mse.png']);
+      stdout.writeln('mse: ${r.stdout}${r.stderr}');
+      final mse = jsonDecode('${r.stdout}'.trim().split('\n').last) as Map<String, dynamic>;
+      final a = mse['a'] as Map, z = mse['z'] as Map;
+      expect(mse['errors'], isEmpty);
+      expect((z['w'], z['h']), (640, 360));
+      expect(z['paused'], isFalse);
+      expect((z['t'] as num) - (a['t'] as num), greaterThan(1.5)); // playing, ~2 s later
+      expect(z['lag'] as num, lessThan(1.0)); // close to live
+      expect(z['msg'], 'none');
+      expect(keyframes, greaterThan(0));
+
+      final j = await Process.run('node', [script.path, '$base?mjpeg', 'mjpeg', '${dir.path}/mjpeg.png']);
+      stdout.writeln('mjpeg: ${j.stdout}${j.stderr}');
+      final mj = jsonDecode('${j.stdout}'.trim().split('\n').last) as Map<String, dynamic>;
+      expect((mj['z'] as Map)['img'], 640);
+      feeding = false;
+      await feeder;
+      if (Platform.environment['VCAST_KEEP'] != null) stdout.writeln('screens in ${dir.path}');
+    } finally {
+      await caster.stopAll();
+      if (Platform.environment['VCAST_KEEP'] == null) dir.deleteSync(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)), skip: _hasFfmpeg && _hasBrowser ? false : 'ffmpeg or Playwright not available');
 
   test('Cast Program to a TV: finds Vcast\'s fake DLNA TV, it plays the stream, Stop stops it', () async {
     final dir = Directory.systemTemp.createTempSync('vcasttv');

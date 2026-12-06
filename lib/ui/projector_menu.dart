@@ -93,6 +93,9 @@ Future<void> showProjectorMenu(BuildContext context, Offset globalPosition) asyn
           subtitle: scope.output.vcast.active
               ? 'Casting · ${scope.output.vcast.viewers} watching'
               : 'Smart TVs (DLNA), Vcast TV, VLC'),
+      entry('Show in a web browser…', () => showVcastCastSheet(context, web: true),
+          icon: Icons.public, key: const ValueKey('projector-web-view'),
+          subtitle: 'Any screen on this Wi-Fi: laptop, phone, TV browser'),
       entry('Video call…', () => showVideoCallSheet(context),
           icon: Icons.video_call_outlined, key: const ValueKey('projector-video-call'),
           subtitle: 'Zoom, Google Meet, WhatsApp, Telegram'),

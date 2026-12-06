@@ -217,6 +217,8 @@ class ObsMenuBar extends StatelessWidget {
             item('Docking Station & Screen', () => showDockSheet(context), icon: Icons.desktop_windows_outlined),
             item('Cast Program to a TV (Vcast)…', () => showVcastCastSheet(context),
                 icon: Icons.connected_tv, key: const ValueKey('menu-vcast')),
+            item('Show Program in a Web Browser…', () => showVcastCastSheet(context, web: true),
+                icon: Icons.public, key: const ValueKey('menu-web-view')),
             item('Send to a Video Call…', () => showVideoCallSheet(context),
                 icon: Icons.video_call_outlined, key: const ValueKey('menu-video-call')),
           ],

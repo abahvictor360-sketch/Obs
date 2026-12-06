@@ -45,7 +45,18 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
         _updateWakelock();
         notifyListeners();
       })
-      ..onWantKeyframe = (() => this.backend.requestKeyframe().catchError((_) {}));
+      ..onWantKeyframe = (() => this.backend.requestKeyframe().catchError((_) {}))
+      ..onWantJpeg = (want) {
+        // Browsers without Media Source Extensions get motion JPEG.
+        _vcastJpeg = want;
+        if (want) {
+          _vcastJpegSub ??= this.backend.jpeg.listen((f) => this.vcast.pushJpeg(f.data));
+        } else {
+          _vcastJpegSub?.cancel();
+          _vcastJpegSub = null;
+        }
+        _applyJpegTap();
+      };
     studio.addListener(_onStudioChanged);
   }
 
@@ -68,6 +79,18 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
   bool get teleportActive => teleport.active;
   String? teleportError;
   int _teleportQuality = 85;
+  bool _vcastJpeg = false;
+  StreamSubscription<JpegFrame>? _vcastJpegSub;
+
+  /// JPEG pictures for Teleport receivers and motion-JPEG web browsers.
+  Future<void> _applyJpegTap() async {
+    var q = 0;
+    if (teleportActive && teleport.receivers > 0) q = _teleportQuality;
+    if (_vcastJpeg && q < 70) q = 70;
+    try {
+      await backend.setJpegTap(q);
+    } catch (_) {}
+  }
   StreamSubscription<JpegFrame>? _jpegSub;
 
   /// Wraps the program canvas; frames are captured from it.
@@ -487,7 +510,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     try {
       teleport.onReceivers = (n) {
         // Only compress frames while someone is watching.
-        backend.setJpegTap(n > 0 ? _teleportQuality : 0).catchError((_) {});
+        _applyJpegTap();
         if (n > 0) backend.requestKeyframe().catchError((_) {});
       };
       await teleport.start(name: name, port: port);
@@ -507,9 +530,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     await teleport.stop();
     await _jpegSub?.cancel();
     _jpegSub = null;
-    try {
-      await backend.setJpegTap(0);
-    } catch (_) {}
+    await _applyJpegTap();
     await _updatePcmTap();
     await _maybeStopEncoder();
     _updateWakelock();
@@ -697,7 +718,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       try {
         await _ensureEncoder();
         if (ndiActive || teleportActive) await backend.setPcmTap(true);
-        if (teleport.receivers > 0) await backend.setJpegTap(_teleportQuality);
+        await _applyJpegTap();
       } catch (e) {
         _error('Could not apply the new video settings: $e');
       }
@@ -724,7 +745,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       _forceOutputSize = false;
     }
     if (ndiActive || teleportActive) await backend.setPcmTap(true);
-    if (teleport.receivers > 0) await backend.setJpegTap(_teleportQuality);
+    await _applyJpegTap();
   }
 
   bool _forceOutputSize = false;
@@ -1136,6 +1157,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     _screenSub?.cancel();
     _pcmSub?.cancel();
     _jpegSub?.cancel();
+    _vcastJpegSub?.cancel();
     if (ndiActive) ndi.stop();
     teleport.stop();
     vcast.stopAll();

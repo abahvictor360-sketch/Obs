@@ -786,6 +786,27 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
+  testWidgets('Tools › Show Program in a Web Browser: turns the web link on, with a QR code and the address', (tester) async {
+    final enc = FakeEncoder(supported: true);
+    final (_, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
+    await tester.tap(find.text('Tools'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('menu-web-view')));
+    for (var i = 0; i < 10; i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(output.vcast.linkOn, isTrue);
+    expect(output.vcast.active, isTrue);
+    expect(find.byKey(const ValueKey('vcast-web-qr')), findsOneWidget);
+    expect(find.textContaining(':${output.vcast.server.port}/'), findsWidgets);
+    expect(find.text('Watch in a web browser, VLC or Kodi'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.runAsync(output.vcast.stopAll);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   testWidgets('Teleport: source properties list senders; the plugin shows its settings', (tester) async {
     final (studio, _) = await _pump(tester, const Size(1366, 1024));
     final item = studio.addNewSource(SourceType.teleportInput, name: 'OBS PC');

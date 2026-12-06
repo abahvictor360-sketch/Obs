@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../app_scope.dart';
 import '../core/models.dart';
@@ -9,16 +10,19 @@ import '../vcast/vcast_receiver.dart';
 import 'about.dart';
 import 'theme.dart';
 
-/// Program long-press / Tools › Cast to a TV (Vcast).
-Future<void> showVcastCastSheet(BuildContext context) => showModalBottomSheet<void>(
+/// Program long-press / Tools › Cast to a TV (Vcast). [web] turns the link
+/// for web browsers on (Tools › Show Program in a Web Browser).
+Future<void> showVcastCastSheet(BuildContext context, {bool web = false}) => showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (_) => const VcastCastSheet(),
+      builder: (_) => VcastCastSheet(web: web),
     );
 
 class VcastCastSheet extends StatefulWidget {
-  const VcastCastSheet({super.key});
+  const VcastCastSheet({super.key, this.web = false});
+
+  final bool web;
 
   @override
   State<VcastCastSheet> createState() => _VcastCastSheetState();
@@ -33,7 +37,8 @@ class _VcastCastSheetState extends State<VcastCastSheet> {
     super.didChangeDependencies();
     if (_caster == null) {
       _caster = AppScope.of(context).output.vcast;
-      if (!_caster!.searching) _caster!.search();
+      if (widget.web && !_caster!.linkOn) _caster!.setLink(true);
+      if (!widget.web && !_caster!.searching) _caster!.search();
     }
   }
 
@@ -57,8 +62,20 @@ class _VcastCastSheetState extends State<VcastCastSheet> {
             final status = !c.active
                 ? 'Pick a TV on this network.'
                 : 'Casting${n > 0 ? ' to $n TV${n == 1 ? '' : 's'}' : ''}'
-                    '${c.linkOn ? '${n > 0 ? ' and' : ''} on the link' : ''} · '
+                    '${c.linkOn ? '${n > 0 ? ' and' : ''} on the web link' : ''} · '
                     '${c.viewers} watching';
+            final web = [
+              SwitchListTile(
+                key: const ValueKey('vcast-link'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Watch in a web browser, VLC or Kodi'),
+                subtitle: const Text('Any screen on this Wi-Fi: a laptop, phone, tablet, smart-TV browser or '
+                    'projector PC opens the link and shows the Program full screen. Nothing to install.'),
+                value: c.linkOn,
+                onChanged: (v) => c.setLink(v),
+              ),
+              if (c.active) _links(c),
+            ];
             return ListView(
               key: const ValueKey('vcast-cast-sheet'),
               shrinkWrap: true,
@@ -74,6 +91,7 @@ class _VcastCastSheetState extends State<VcastCastSheet> {
                     padding: const EdgeInsets.only(top: 6),
                     child: Text(c.error!, style: const TextStyle(color: ObsColors.warn)),
                   ),
+                if (widget.web) ...[const SizedBox(height: 8), ...web, const Divider(height: 32)],
                 const SizedBox(height: 12),
                 Row(children: [
                   const Expanded(child: Text('TVs on this network', style: TextStyle(fontWeight: FontWeight.w600))),
@@ -114,28 +132,7 @@ class _VcastCastSheetState extends State<VcastCastSheet> {
                   ),
                 ]),
                 const Divider(height: 32),
-                SwitchListTile(
-                  key: const ValueKey('vcast-link'),
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Link for VLC, Kodi and other players'),
-                  subtitle: const Text('Open the link in VLC (Open Network Stream) on a phone, computer or TV'),
-                  value: c.linkOn,
-                  onChanged: (v) => c.setLink(v),
-                ),
-                if (c.active) ...[
-                  for (final a in c.addresses.isEmpty ? [null] : c.addresses)
-                    Row(children: [
-                      Expanded(
-                        child: SelectableText(c.url(a),
-                            key: ValueKey('vcast-url-$a'), style: const TextStyle(fontFamily: 'monospace')),
-                      ),
-                      IconButton(
-                        tooltip: 'Copy',
-                        icon: const Icon(Icons.copy, size: 18),
-                        onPressed: () => Clipboard.setData(ClipboardData(text: c.url(a))),
-                      ),
-                    ]),
-                ],
+                if (!widget.web) ...web,
                 if (c.active && size != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 8),
@@ -178,6 +175,40 @@ class _VcastCastSheetState extends State<VcastCastSheet> {
         ),
       ),
     );
+  }
+
+  Widget _links(VcastCaster c) {
+    final hosts = c.addresses.isEmpty ? <String?>[null] : c.addresses;
+    Widget link(String label, String url, String key) => Row(children: [
+          SizedBox(width: 96, child: Text(label, style: const TextStyle(color: ObsColors.textDim, fontSize: 12))),
+          Expanded(
+            child: SelectableText(url, key: ValueKey(key), style: const TextStyle(fontFamily: 'monospace')),
+          ),
+          IconButton(
+            tooltip: 'Copy',
+            icon: const Icon(Icons.copy, size: 18),
+            onPressed: () => Clipboard.setData(ClipboardData(text: url)),
+          ),
+        ]);
+    return Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Container(
+        color: Colors.white,
+        padding: const EdgeInsets.all(6),
+        child: QrImageView(key: const ValueKey('vcast-web-qr'), data: c.webUrl(hosts.first), size: 112),
+      ),
+      const SizedBox(width: 12),
+      Expanded(
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+          for (final a in hosts) link('Web browser', c.webUrl(a), 'vcast-web-url-$a'),
+          for (final a in hosts) link('VLC / Kodi', c.url(a), 'vcast-url-$a'),
+          const Text(
+            'Phones and tablets: scan the code. On a TV or computer, type the web address into its browser; '
+            'press Full screen. Tap for sound (browsers start muted).',
+            style: TextStyle(color: ObsColors.textDim, fontSize: 12),
+          ),
+        ]),
+      ),
+    ]);
   }
 
   Widget _tvRow(VcastCaster c, DlnaDevice d) {
