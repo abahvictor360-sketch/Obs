@@ -358,6 +358,9 @@ class VcastStreamServer {
   /// Viewers of each kind (TVs and VLC; web browsers; motion JPEG).
   int viewersOf(VcastViewerKind k) => _viewers.where((v) => v.kind == k).length;
 
+  /// Addresses of the TVs / players pulling the MPEG-TS right now.
+  Set<String> get tsPeers => {for (final v in _viewers) if (v.kind == VcastViewerKind.ts) v.peer};
+
   /// The fragmented MP4 init segment and its codecs, once the encoder has
   /// sent its config (null until then).
   Uint8List? Function()? mp4Init;

@@ -40,9 +40,11 @@ Future<void> until(bool Function() ok, {Duration timeout = const Duration(second
 
 /// Encoder-like packets made with ffmpeg: Annex-B H.264 access units (with
 /// SPS/PPS on keyframes) and raw AAC frames, 30 fps / 48 kHz.
-Future<(List<EncodedPacket>, Uint8List)> _encoderPackets(Directory dir, int seconds) async {
+/// [still] makes a picture that never changes (like an image on Program).
+Future<(List<EncodedPacket>, Uint8List)> _encoderPackets(Directory dir, int seconds, {bool still = false}) async {
   await Process.run('ffmpeg', [
-    '-v', 'error', '-y', '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30', '-t', '$seconds', //
+    '-v', 'error', '-y', '-f', 'lavfi', '-i', still ? 'smptehdbars=size=640x360:rate=30' : 'testsrc2=size=640x360:rate=30',
+    '-t', '$seconds', //
     '-c:v', 'libx264', '-preset', 'ultrafast', '-bf', '0', '-g', '30',
     '-x264-params', 'aud=1:repeat-headers=1', '-pix_fmt', 'yuv420p', '-f', 'h264', '${dir.path}/v.h264',
   ]);
@@ -341,6 +343,173 @@ const {chromium} = require('playwright');
       if (Platform.environment['VCAST_KEEP'] == null) dir.deleteSync(recursive: true);
     }
   }, timeout: const Timeout(Duration(minutes: 2)), skip: _hasFfmpeg && _hasBrowser ? false : 'ffmpeg or Playwright not available');
+
+  /// Feeds [packets] to [caster] in real time, looping, until [stop] is set.
+  Future<void> feedLoop(VcastCaster caster, List<EncodedPacket> packets, int loopUs, bool Function() stop) async {
+    var loop = 0;
+    while (!stop()) {
+      final start = DateTime.now();
+      for (final p in packets) {
+        if (stop()) break;
+        final wait = start.add(Duration(microseconds: p.ptsUs)).difference(DateTime.now());
+        if (wait > Duration.zero) await Future<void>.delayed(wait);
+        caster.push(EncodedPacket(
+            isVideo: p.isVideo, isConfig: false, isKeyframe: p.isKeyframe, ptsUs: p.ptsUs + loop * loopUs, data: p.data));
+      }
+      loop++;
+    }
+  }
+
+  test('hours-long cast to a TV: across the MPEG-TS 26.5-hour clock wrap, the TV decodes without a break', () async {
+    final dir = Directory.systemTemp.createTempSync('vcastlong');
+    final (packets, asc) = await _encoderPackets(dir, 10);
+    final caster = VcastCaster();
+    // 4 seconds before the 33-bit 90 kHz clock wraps (after 26 h 30 min).
+    const wrapUs = (1 << 33) * 100 ~/ 9;
+    caster.debugStartUs = wrapUs - 4000000;
+    var stop = false;
+    try {
+      await caster.setLink(true);
+      caster.push(_videoConfig(packets));
+      caster.push(EncodedPacket(isVideo: false, isConfig: true, isKeyframe: false, ptsUs: 0, data: asc));
+      final feeder = feedLoop(caster, packets, 10000000, () => stop);
+      // The TV: record exactly the bytes a TV receives, for 9 seconds.
+      final sock = await Socket.connect(InternetAddress.loopbackIPv4, caster.server.port);
+      sock.write('GET /stream.ts HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n');
+      final got = BytesBuilder(copy: false);
+      final sub = sock.listen(got.add);
+      await Future<void>.delayed(const Duration(seconds: 9));
+      await sub.cancel();
+      sock.destroy();
+      stop = true;
+      await feeder;
+      final bytes = got.takeBytes();
+      final body = bytes.sublist(String.fromCharCodes(bytes.take(400)).indexOf('\r\n\r\n') + 4);
+      File('${dir.path}/tv.ts').writeAsBytesSync(body);
+      // It really crossed the wrap: the raw video timestamps go from near the
+      // top of the 33-bit clock to near zero.
+      final pts = <int>[];
+      for (var k = 0; k + 188 <= body.length; k += 188) {
+        final pid = ((body[k + 1] & 0x1F) << 8) | body[k + 2];
+        if (pid != 0x100 || (body[k + 1] & 0x40) == 0) continue;
+        var o = 4;
+        if ((body[k + 3] & 0x20) != 0) o += 1 + body[k + 4];
+        if (body[k + o] != 0 || body[k + o + 1] != 0 || body[k + o + 2] != 1) continue;
+        final b = body.sublist(k + o + 9, k + o + 14);
+        pts.add(((b[0] >> 1) & 7) << 30 | b[1] << 22 | (b[2] >> 1) << 15 | b[3] << 7 | b[4] >> 1);
+      }
+      expect(pts.length, greaterThan(200));
+      expect(pts.where((t) => t > (1 << 33) - 90000 * 10), isNotEmpty);
+      expect(pts.where((t) => t < 90000 * 10), isNotEmpty);
+      // Decodes cleanly, frame after frame (ffmpeg unwraps the clock like a TV).
+      final dec = Process.runSync('ffmpeg', ['-v', 'error', '-i', '${dir.path}/tv.ts', '-f', 'null', '-']);
+      expect('${dec.stderr}'.trim(), isEmpty);
+      final streams = (_probe('${dir.path}/tv.ts')['streams'] as List).cast<Map>();
+      expect(streams.map((s) => s['codec_name']).toSet(), {'h264', 'aac'});
+      expect(int.parse('${streams.firstWhere((s) => s['codec_type'] == 'video')['nb_read_frames']}'), greaterThan(200));
+    } finally {
+      stop = true;
+      await caster.stopAll();
+      dir.deleteSync(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)), skip: _hasFfmpeg ? false : 'ffmpeg with libx264 not installed');
+
+  test('hours-long web browser viewing: a still picture with sound, 3 h in, stays live and keeps a small buffer', () async {
+    final dir = Directory.systemTemp.createTempSync('vcastweblong');
+    final (packets, asc) = await _encoderPackets(dir, 10, still: true);
+    final caster = VcastCaster()..debugStartUs = 3 * 3600 * 1000000;
+    var stop = false;
+    final script = File('${dir.path}/long.js')..writeAsStringSync(r"""
+const {chromium} = require('playwright');
+(async () => {
+  const b = await chromium.launch({args: ['--autoplay-policy=no-user-gesture-required']});
+  const p = await b.newPage({viewport: {width: 640, height: 360}});
+  const errors = [];
+  p.on('pageerror', e => errors.push(String(e)));
+  await p.goto(process.argv[2]);
+  const out = [];
+  for (let i = 0; i < 8; i++) {
+    await p.waitForTimeout(5000);
+    out.push(await p.evaluate(() => {
+      const v = document.getElementById('v'), b = v.buffered;
+      return {wall: Date.now() / 1000, t: v.currentTime, paused: v.paused, ready: v.readyState, w: v.videoWidth,
+        lag: b.length ? b.end(b.length - 1) - v.currentTime : -1,
+        window: b.length ? b.end(b.length - 1) - b.start(0) : -1, ranges: b.length,
+        audio: v.webkitAudioDecodedByteCount || 0};
+    }));
+  }
+  console.log(JSON.stringify({out, errors}));
+  await b.close();
+})();
+""");
+    try {
+      await caster.setLink(true);
+      caster.push(_videoConfig(packets));
+      caster.push(EncodedPacket(isVideo: false, isConfig: true, isKeyframe: false, ptsUs: 0, data: asc));
+      final feeder = feedLoop(caster, packets, 10000000, () => stop);
+      final r = await Process.run('node', [script.path, 'http://127.0.0.1:${caster.server.port}/']);
+      stop = true;
+      await feeder;
+      stdout.writeln('${r.stdout}${r.stderr}');
+      final res = jsonDecode('${r.stdout}'.trim().split('\n').last) as Map<String, dynamic>;
+      expect(res['errors'], isEmpty);
+      final out = (res['out'] as List).cast<Map>();
+      final first = out[1], last = out.last;
+      for (final o in out.skip(1)) {
+        expect(o['paused'], isFalse);
+        expect(o['ready'] as int, greaterThanOrEqualTo(2));
+        expect(o['lag'] as num, lessThan(1.0)); // never drifts behind
+        expect(o['window'] as num, lessThan(15)); // old video is let go of
+      }
+      expect(last['t'] as num, greaterThan(3 * 3600)); // the 3-hour clock
+      // Plays at real speed: no stalls over the ~30 s measured.
+      final played = (last['t'] as num) - (first['t'] as num), wall = (last['wall'] as num) - (first['wall'] as num);
+      expect(played, closeTo(wall, wall * 0.1));
+      expect(last['audio'] as int, greaterThan(first['audio'] as int)); // sound keeps playing
+    } finally {
+      stop = true;
+      await caster.stopAll();
+      dir.deleteSync(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)), skip: _hasFfmpeg && _hasBrowser ? false : 'ffmpeg or Playwright not available');
+
+  test('long casts: a smart TV whose connection drops is told to play again', () async {
+    final dir = Directory.systemTemp.createTempSync('vcastdrop');
+    final tv = await Process.start('python3', ['$_vcast/tests/fake_renderer.py', '${dir.path}/tv.ts', '${dir.path}/tv.log'],
+        environment: {'http_proxy': '', 'HTTP_PROXY': '', 'no_proxy': '*', 'NO_PROXY': '*'});
+    final (packets, asc) = await _encoderPackets(dir, 10);
+    final caster = VcastCaster();
+    var stop = false;
+    try {
+      await until(() => File('${dir.path}/tv.log').existsSync());
+      await caster.search();
+      final d = caster.devices.firstWhere((d) => d.name == 'Vcast Fake TV');
+      caster.push(_videoConfig(packets));
+      caster.push(EncodedPacket(isVideo: false, isConfig: true, isKeyframe: false, ptsUs: 0, data: asc));
+      await caster.castTo(d);
+      final feeder = feedLoop(caster, packets, 10000000, () => stop);
+      await until(() => caster.viewers == 1);
+      // The TV's player drops (like a Wi-Fi blip): nothing asks for the stream any more.
+      await Future<void>.delayed(const Duration(seconds: 2));
+      // (Only the player: the fake TV itself has the same path on its command line.)
+      Process.runSync('pkill', ['-f', 'ffmpeg.*${dir.path}/tv.ts']);
+      await until(() => caster.viewers == 0);
+      // OBSpad notices and tells the TV to play again; the TV pulls the stream again.
+      await until(() => caster.restarts == 1 && caster.viewers == 1, timeout: const Duration(seconds: 20));
+      expect(caster.playing.containsKey(d.udn), isTrue);
+      expect(caster.error, isNull);
+      final log = File('${dir.path}/tv.log').readAsStringSync();
+      expect('PLAY'.allMatches(log).length, 2);
+      stop = true;
+      await feeder;
+    } finally {
+      stop = true;
+      await caster.stopAll();
+      tv.kill();
+      Process.runSync('pkill', ['-f', 'ffmpeg.*${dir.path}/tv.ts']);
+      dir.deleteSync(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)), skip: _hasTools && _hasFfmpeg ? false : 'Vcast test tools or ffmpeg not available');
 
   test('Cast Program to a TV: finds Vcast\'s fake DLNA TV, it plays the stream, Stop stops it', () async {
     final dir = Directory.systemTemp.createTempSync('vcasttv');
