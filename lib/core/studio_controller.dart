@@ -37,6 +37,29 @@ class StudioController extends ChangeNotifier {
 
   /// Sources that need to run: visible in program or preview, plus the one
   /// being inspected. Unique, bottom-most first.
+  /// Every source shown on Program, in order, including those inside nested
+  /// scenes (a video in a nested scene plays, and is heard, like one placed
+  /// directly on Program).
+  List<Source> get programSources {
+    final out = <String, Source>{};
+    final seenScenes = <String>{programScene.id};
+    void add(Scene scene) {
+      for (final item in scene.items) {
+        if (!item.visible) continue;
+        final s = sourceById(item.sourceId);
+        if (s == null) continue;
+        out.putIfAbsent(s.id, () => s);
+        if (s.type == SourceType.scene) {
+          final inner = sceneById(s.settings['sceneId'] as String? ?? '');
+          if (inner != null && seenScenes.add(inner.id)) add(inner);
+        }
+      }
+    }
+
+    add(programScene);
+    return out.values.toList();
+  }
+
   List<Source> get activeSources {
     final out = <String, Source>{};
     final seenScenes = <String>{};

@@ -59,11 +59,8 @@ class LiveInputsTracker {
   /// Sources whose sound is mixed: {id, gain, delayMs}.
   List<Map<String, Object>> liveAudio() {
     final out = <Map<String, Object>>[];
-    final seen = <String>{};
-    for (final item in studio.programScene.items) {
-      if (!item.visible || !seen.add(item.sourceId)) continue;
-      final s = studio.sourceById(item.sourceId);
-      if (s == null || !s.isLiveSound) continue;
+    for (final s in studio.programSources) {
+      if (!s.isLiveSound) continue;
       out.add({'id': s.id, 'gain': s.muted ? 0.0 : s.volume * s.filterGain, 'delayMs': s.syncOffsetMs});
     }
     return out;

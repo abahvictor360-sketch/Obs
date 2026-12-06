@@ -308,10 +308,7 @@ class SourceActivityTracker {
       if (s.type == SourceType.media) mediaSources[s.id] = s;
     }
     cameras.sync(lenses);
-    final live = {
-      for (final i in studio.programScene.items)
-        if (i.visible) i.sourceId,
-    };
+    final live = {for (final s in studio.programSources) s.id};
     media.sync(mediaSources.values, live: live);
   }
 

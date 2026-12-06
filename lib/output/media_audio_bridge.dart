@@ -30,11 +30,8 @@ class MediaAudioBridge {
   /// The list sent to the native mixer.
   List<Map<String, Object>> describe() {
     final out = <Map<String, Object>>[];
-    final seen = <String>{};
-    for (final item in studio.programScene.items) {
-      if (!item.visible || !seen.add(item.sourceId)) continue;
-      final s = studio.sourceById(item.sourceId);
-      if (s == null || s.type != SourceType.media) continue;
+    for (final s in studio.programSources) {
+      if (s.type != SourceType.media) continue;
       final c = media.controllerFor(s.id);
       final path = s.settings['path'] as String? ?? '';
       if (c == null || path.isEmpty) continue;
