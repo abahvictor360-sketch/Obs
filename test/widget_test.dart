@@ -788,7 +788,7 @@ void main() {
 
   testWidgets('Tools › Show Program in a Web Browser: turns the web link on, with a QR code and the address', (tester) async {
     final enc = FakeEncoder(supported: true);
-    final (_, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
+    final (studio, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
     await tester.tap(find.text('Tools'));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('menu-web-view')));
@@ -801,6 +801,17 @@ void main() {
     expect(find.byKey(const ValueKey('vcast-web-qr')), findsOneWidget);
     expect(find.textContaining(':${output.vcast.server.port}/'), findsWidgets);
     expect(find.text('Watch in a web browser, VLC or Kodi'), findsOneWidget);
+    // The microphone goes with the picture; the sheet says so, or warns.
+    final sound = tester.widget<Text>(find.byKey(const ValueKey('vcast-sound'))).data!;
+    final mic = studio.collection.sources.where((s) => s.type == SourceType.audioInput).firstOrNull;
+    if (mic == null) {
+      expect(sound, startsWith('No microphone'));
+    } else {
+      expect(sound, 'Sound: ${mic.name} and video sound, as set in the Audio Mixer.');
+      studio.setMuted(mic.id, true);
+      await tester.pump();
+      expect(tester.widget<Text>(find.byKey(const ValueKey('vcast-sound'))).data, startsWith('Microphone muted'));
+    }
     expect(tester.takeException(), isNull);
     await tester.runAsync(output.vcast.stopAll);
     await tester.pumpWidget(const SizedBox());

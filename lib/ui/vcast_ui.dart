@@ -55,7 +55,7 @@ class _VcastCastSheetState extends State<VcastCastSheet> {
       child: ConstrainedBox(
         constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.9),
         child: ListenableBuilder(
-          listenable: Listenable.merge([c, AppScope.of(context).output]),
+          listenable: Listenable.merge([c, AppScope.of(context).output, AppScope.of(context).studio]),
           builder: (context, _) {
             final size = AppScope.of(context).output.encoderConfig;
             final n = c.playing.length;
@@ -86,6 +86,7 @@ class _VcastCastSheetState extends State<VcastCastSheet> {
                 Text(status,
                     key: const ValueKey('vcast-cast-status'),
                     style: TextStyle(color: c.active ? ObsColors.ok : ObsColors.textDim)),
+                if (c.active) _sound(context),
                 if (c.error != null)
                   Padding(
                     padding: const EdgeInsets.only(top: 6),
@@ -174,6 +175,29 @@ class _VcastCastSheetState extends State<VcastCastSheet> {
           },
         ),
       ),
+    );
+  }
+
+  /// What sound goes with the picture: the Audio Mixer, as when streaming.
+  Widget _sound(BuildContext context) {
+    final studio = AppScope.of(context).studio;
+    final mics = studio.collection.sources.where((s) => s.type == SourceType.audioInput).toList();
+    final (text, warn) = mics.isEmpty
+        ? ('No microphone: add a Mic/Aux source to send your voice with the picture.', true)
+        : mics.first.muted
+            ? ('Microphone muted in the Audio Mixer: unmute ${mics.first.name} to send your voice.', true)
+            : ('Sound: ${mics.first.name} and video sound, as set in the Audio Mixer.', false);
+    return Padding(
+      padding: const EdgeInsets.only(top: 6),
+      child: Row(children: [
+        Icon(warn ? Icons.mic_off : Icons.mic, size: 16, color: warn ? ObsColors.warn : ObsColors.ok),
+        const SizedBox(width: 6),
+        Expanded(
+          child: Text(text,
+              key: const ValueKey('vcast-sound'),
+              style: TextStyle(fontSize: 13, color: warn ? ObsColors.warn : ObsColors.textDim)),
+        ),
+      ]),
     );
   }
 
