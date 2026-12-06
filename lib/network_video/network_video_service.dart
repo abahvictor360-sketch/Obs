@@ -7,6 +7,7 @@ import 'package:video_player/video_player.dart';
 import '../core/models.dart';
 import '../core/studio_controller.dart';
 import 'mjpeg.dart';
+import 'wav_stream.dart';
 import 'transport_stub.dart' if (dart.library.io) 'transport_io.dart' as transport;
 
 /// Opens an HTTP byte stream (abstracted for tests and the web build).
@@ -28,6 +29,15 @@ class NetworkFeed {
 
   /// For stream kinds (HLS/HTTP video).
   VideoPlayerController? player;
+
+  /// The phone's sound (IP Webcam), mixed into the stream like a phone
+  /// camera's over RTMP.
+  String? audioUrl;
+  bool hasAudio = false;
+  String? audioError;
+  void Function()? _audioCancel;
+  Timer? _audioRetry;
+  int _audioGen = 0;
 
   int _frames = 0;
   DateTime _since = DateTime.now();
@@ -65,12 +75,16 @@ class NetworkVideoService extends ChangeNotifier {
   }
   final Map<String, NetworkFeed> _feeds = {};
 
+  /// The phone's sound as it arrives (sourceId, interleaved float PCM).
+  void Function(String sourceId, Float32List pcm, int rate, int channels)? onAudio;
+
   bool get supported => transport.supported;
 
   NetworkFeed? feed(String sourceId) => _feeds[sourceId];
 
-  /// Makes exactly [wanted] (sourceId -> (kind, url)) connected.
-  void sync(Map<String, (NetworkVideoKind, String)> wanted) {
+  /// Makes exactly [wanted] (sourceId -> (kind, url)) connected, with the
+  /// phone's sound from [audio] (sourceId -> URL) where it has one.
+  void sync(Map<String, (NetworkVideoKind, String)> wanted, {Map<String, String> audio = const {}}) {
     for (final id in _feeds.keys.toList()) {
       final w = wanted[id];
       final f = _feeds[id]!;
@@ -85,6 +99,60 @@ class NetworkVideoService extends ChangeNotifier {
       } else {
         _openPlayer(f);
       }
+    }
+    for (final e in _feeds.entries) {
+      final want = audio[e.key];
+      if (want != e.value.audioUrl) _setAudio(e.key, e.value, want);
+    }
+  }
+
+  void _setAudio(String id, NetworkFeed f, String? url) {
+    f._audioGen++;
+    f._audioRetry?.cancel();
+    f._audioCancel?.call();
+    f._audioCancel = null;
+    f
+      ..audioUrl = url
+      ..hasAudio = false
+      ..audioError = null;
+    if (url != null) _connectAudio(id, f, f._audioGen);
+    notifyListeners();
+  }
+
+  Future<void> _connectAudio(String id, NetworkFeed f, int gen) async {
+    bool stale() => f._closed || f._audioGen != gen;
+    if (stale()) return;
+    try {
+      final reader = WavStreamReader((pcm, rate, ch) {
+        if (stale()) return;
+        if (!f.hasAudio || f.audioError != null) {
+          f
+            ..hasAudio = true
+            ..audioError = null;
+          notifyListeners();
+        }
+        onAudio?.call(id, pcm, rate, ch);
+      });
+      final stream = await _open(f.audioUrl!, (cancel) => f._audioCancel = cancel);
+      if (stale()) {
+        f._audioCancel?.call();
+        return;
+      }
+      await for (final chunk in stream) {
+        if (stale()) break;
+        reader.add(chunk);
+      }
+      if (!stale()) throw StateError('The phone stopped sending sound');
+    } catch (e) {
+      if (stale()) return;
+      final s = '$e';
+      f
+        ..hasAudio = false
+        ..audioError = s.contains('404') || s.contains('WAV')
+            ? 'No sound from the phone: in IP Webcam, turn on Audio mode (Audio settings)'
+            : 'Sound: ${_friendly(e)}';
+      notifyListeners();
+      f._audioRetry = Timer(const Duration(seconds: 3), () => _connectAudio(id, f, gen));
     }
   }
 
@@ -220,6 +288,8 @@ class NetworkVideoService extends ChangeNotifier {
     f._closed = true;
     f._retry?.cancel();
     f._cancel?.call();
+    f._audioRetry?.cancel();
+    f._audioCancel?.call();
     f.player?.dispose();
     final img = f.frame.value;
     f.frame.value = null;
@@ -263,16 +333,19 @@ class NetworkVideoTracker {
   void _sync() {
     if (!service.supported) return;
     final wanted = <String, (NetworkVideoKind, String)>{};
+    final audio = <String, String>{};
     final cameras = <String, String>{};
     for (final s in studio.activeSources) {
       if (s.type != SourceType.networkVideo) continue;
       final url = networkVideoUrl(s.settings);
       if (url != null) wanted[s.id] = (NetworkVideoKind.fromName(s.settings['kind'] as String?), url);
+      final sound = networkVideoAudioUrl(s.settings);
+      if (url != null && sound != null) audio[s.id] = sound;
       final cam = phoneCameraUrl(s.settings);
       if (cam != null) cameras[s.id] = cam;
     }
     service.applyPhoneCameras(cameras);
-    service.sync(wanted);
+    service.sync(wanted, audio: audio);
   }
 
   void dispose() => studio.removeListener(_sync);

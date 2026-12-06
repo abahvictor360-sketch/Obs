@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import '../core/models.dart';
 import '../core/studio_controller.dart';
 import '../ndi/ndi_input_service.dart';
+import '../network_video/network_video_service.dart';
 import '../output/output_engine.dart';
 import '../teleport/teleport_input.dart';
 import '../vcast/vcast_receiver.dart';
@@ -38,8 +39,10 @@ class LiveInputs {
 /// the sound of those on Program into the stream mix (with each source's
 /// fader, mute, Gain filters and audio sync offset).
 class LiveInputsTracker {
-  LiveInputsTracker(this.studio, this.inputs, {this.output}) {
+  LiveInputsTracker(this.studio, this.inputs, {this.output, this.networkVideo}) {
     inputs.ndi.onAudio = _onNdiAudio;
+    // IP Webcam's sound (Network Video), like an NDI source's.
+    networkVideo?.onAudio = _onNdiAudio;
     inputs.teleport.onAudio = _onNdiAudio;
     inputs.teleport.onDiscovery = (on) => _multicast(teleport: on);
     inputs.vcast.onDiscovery = (on) => _multicast(vcast: on);
@@ -50,6 +53,7 @@ class LiveInputsTracker {
   final StudioController studio;
   final LiveInputs inputs;
   final OutputEngine? output;
+  final NetworkVideoService? networkVideo;
   String _lastAudio = '';
 
   /// Sources whose sound is mixed: {id, gain, delayMs}.
@@ -59,7 +63,7 @@ class LiveInputsTracker {
     for (final item in studio.programScene.items) {
       if (!item.visible || !seen.add(item.sourceId)) continue;
       final s = studio.sourceById(item.sourceId);
-      if (s == null || !s.type.isLiveInput) continue;
+      if (s == null || !s.isLiveSound) continue;
       out.add({'id': s.id, 'gain': s.muted ? 0.0 : s.volume * s.filterGain, 'delayMs': s.syncOffsetMs});
     }
     return out;
@@ -124,6 +128,7 @@ class LiveInputsTracker {
   void dispose() {
     studio.removeListener(_sync);
     inputs.ndi.onAudio = null;
+    networkVideo?.onAudio = null;
     inputs.teleport.onAudio = null;
     inputs.teleport.onDiscovery = null;
     inputs.vcast.onDiscovery = null;

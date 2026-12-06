@@ -87,7 +87,7 @@ class _PropertiesSheet extends StatelessWidget {
           return const Center(child: Text('This source was removed.'));
         }
         final visual = source.type.isVisual;
-        final filters = visual || source.type.hasAudio;
+        final filters = visual || source.hasSound;
         final tabs = 1 + (visual ? 1 : 0) + (filters ? 1 : 0);
         return DefaultTabController(
           length: tabs,
@@ -913,7 +913,8 @@ class _NetworkVideoSettings extends StatelessWidget {
             'Both devices must be on the same Wi-Fi. Only one app can use the phone\'s feed at a time.',
     NetworkVideoKind.ipWebcam:
         'On an Android phone: install IP Webcam, tap "Start server" and enter the IP it shows '
-            '(e.g. 192.168.1.23). Both devices must be on the same Wi-Fi.',
+            '(e.g. 192.168.1.23). Both devices must be on the same Wi-Fi. For its sound, IP Webcam\'s '
+            'Audio mode must be on (Audio settings, the default).',
     NetworkVideoKind.mjpeg:
         'Any camera that serves Motion JPEG over HTTP, e.g. http://192.168.1.50/video or '
             'http://user:password@camera.local/mjpg/video.mjpg',
@@ -1023,6 +1024,40 @@ class _NetworkVideoSettings extends StatelessWidget {
             ]),
             if (networkVideoUrl(s) case final url?)
               Text(url, style: const TextStyle(color: ObsColors.textDim, fontSize: 12)),
+            const SizedBox(height: 8),
+            if (kind == NetworkVideoKind.ipWebcam) ...[
+              SwitchListTile(
+                key: const ValueKey('network-sound'),
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Phone\'s sound'),
+                subtitle: Text(
+                  s['sound'] == false
+                      ? 'Off: only the picture'
+                      : feed?.audioError ??
+                          (feed?.hasAudio == true
+                              ? 'Receiving: mixed into the stream, TVs and browsers (fader in the Audio Mixer)'
+                              : 'The phone\'s microphone goes with its picture'),
+                  key: const ValueKey('network-sound-status'),
+                  style: TextStyle(
+                      color: feed?.audioError != null
+                          ? ObsColors.warn
+                          : feed?.hasAudio == true
+                              ? ObsColors.ok
+                              : ObsColors.textDim),
+                ),
+                value: s['sound'] != false,
+                onChanged: (v) => set('sound', v),
+              ),
+            ] else
+              Text(
+                kind == NetworkVideoKind.stream
+                    ? 'Stream URLs bring the picture only. For a camera or encoder with sound, use the '
+                        'Phone / Encoder (RTMP / SRT) source instead: it takes the sound too.'
+                    : 'This camera sends the picture only. For a phone with its sound, use IP Webcam, or '
+                        'Larix Broadcaster with the Phone / Encoder (RTMP / SRT) source.',
+                key: const ValueKey('network-no-sound'),
+                style: const TextStyle(color: ObsColors.warn, fontSize: 13),
+              ),
             const SizedBox(height: 12),
             Text(_help[kind]!, style: const TextStyle(color: ObsColors.textDim, fontSize: 13)),
             const SizedBox(height: 8),

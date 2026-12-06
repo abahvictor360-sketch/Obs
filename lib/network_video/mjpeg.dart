@@ -4,6 +4,8 @@
 import 'dart:convert';
 import 'dart:typed_data';
 
+import '../core/models.dart' show networkVideoSound;
+
 /// Which app/camera a Network Video source talks to.
 enum NetworkVideoKind {
   droidcam('DroidCam (phone app)', 4747),
@@ -66,6 +68,14 @@ String? networkVideoUrl(Map<String, dynamic> s) {
     case NetworkVideoKind.stream:
       return null; // unreachable: URL kinds handled above
   }
+}
+
+/// The phone's sound for a Network Video source that has it (IP Webcam's
+/// audio stream, see [networkVideoSound]), or null.
+String? networkVideoAudioUrl(Map<String, dynamic> s) {
+  if (!networkVideoSound(s)) return null;
+  final base = _phoneBase(s, NetworkVideoKind.ipWebcam);
+  return base == null ? null : '$base/audio.wav';
 }
 
 /// Splits an MJPEG byte stream into JPEG frames. Understands

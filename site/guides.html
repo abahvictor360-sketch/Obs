@@ -412,7 +412,7 @@ table.grid td b { color: var(--ink); }
 <tr><td>A remote guest&rsquo;s phone or laptop, no app</td><td><b>Guest Camera (link)</b></td><td>No (video only)</td></tr>
 <tr><td>A Zoom or Teams meeting</td><td>See <a href="#meetings">Zoom, Teams and Google Meet</a></td><td>Yes</td></tr>
 <tr><td>Another app or game on this tablet</td><td><b>Screen Capture</b></td><td>The app&rsquo;s sound (Android: Audio Output Capture)</td></tr>
-<tr><td>An old phone as a webcam, or an IP camera</td><td><b>Network Video</b> (DroidCam, IP Webcam, MJPEG, HLS)</td><td>No</td></tr>
+<tr><td>An old phone as a webcam, or an IP camera</td><td><b>Network Video</b> (DroidCam, IP Webcam, MJPEG, HLS)</td><td>IP Webcam: yes. Others: no</td></tr>
 <tr><td>Video files, pictures, slides</td><td><b>Media Source</b>, <b>Image</b>, <b>Image Slide Show</b></td><td>Videos: yes</td></tr>
 <tr><td>Web pages, overlays, chat, scoreboards</td><td><b>Browser</b></td><td>No</td></tr>
 </table></div>
@@ -481,13 +481,13 @@ table.grid td b { color: var(--ink); }
 <li>Sources <b>+</b> &rsaquo; <b>Network Video (phone / IP camera)</b>, then choose the <b>Source</b>:
 <ul class="plain">
 <li><b>DroidCam</b> (Android/iPhone): open the app, enter the <b>WiFi IP</b> it shows. Switch front/back in the DroidCam app.</li>
-<li><b>IP Webcam</b> (Android): tap Start server, enter its IP. Pick <b>Back</b> or <b>Front</b> camera right in OBSpad.</li>
+<li><b>IP Webcam</b> (Android): tap Start server, enter its IP. Pick <b>Back</b> or <b>Front</b> camera right in OBSpad. <b>Its sound comes too</b>: the phone&rsquo;s microphone gets a fader in the Audio Mixer and goes to the stream, recordings, TVs and web browsers (switch <b>Phone&rsquo;s sound</b> off if you don&rsquo;t want it).</li>
 <li><b>MJPEG URL:</b> IP cameras and ESP32-CAMs, e.g. <code>http://user:password@camera.local/mjpg/video.mjpg</code>.</li>
 <li><b>Stream URL:</b> HLS (<code>.m3u8</code>) or an HTTP video stream.</li>
 </ul></li>
 </ol>
 
-<div class="tip"><p>These carry video only and are lighter on quality. For a phone camera with sound, use <a href="#phone">Phone / Encoder</a> instead.</p></div>
+<div class="tip"><p>DroidCam, MJPEG and stream URLs carry the picture only. For a phone or camera with its sound, use IP Webcam, or <a href="#phone">Phone / Encoder</a> (Larix Broadcaster, encoders, IP cameras that push RTMP or SRT), which also gives better quality.</p></div>
 </div><div class="gimgs"><figure class="figshot tall"><a href="img/guide/network-video.jpg"><img src="img/guide/network-video.jpg" alt="Network Video properties" loading="lazy"></a></figure></div></article>
 <article class="guide" id="ndi"><div class="gtext"><h3>NDI&reg; sources</h3><div class="need"><span>NDI runtime in the build</span><span>Same network (wired or good Wi-Fi)</span></div>
 <ol class="steps">

@@ -48,7 +48,7 @@ class SourceContextBar extends StatelessWidget {
                     onPressed: () => showSourceProperties(context, item.id),
                   ),
                   const SizedBox(width: 6),
-                  if (source.type.isVisual || source.type.hasAudio)
+                  if (source.type.isVisual || source.hasSound)
                     _BarButton(
                       key: const ValueKey('context-filters'),
                       icon: Icons.auto_awesome_outlined,

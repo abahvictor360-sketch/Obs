@@ -47,7 +47,7 @@ Future<void> main() async {
   final networkVideo = NetworkVideoService();
   NetworkVideoTracker(studio, networkVideo);
   final liveInputs = LiveInputs();
-  LiveInputsTracker(studio, liveInputs, output: output);
+  LiveInputsTracker(studio, liveInputs, output: output, networkVideo: networkVideo);
   media.nativeAudio = output.encoderSupported;
   MediaAudioBridge(studio, media, output);
   BrowserSourceTracker(studio, BrowserSourceService.instance);

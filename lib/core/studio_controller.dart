@@ -198,7 +198,7 @@ class StudioController extends ChangeNotifier {
             if (i.sourceId == sourceId) i,
       ];
 
-  List<Source> get audioSources => collection.sources.where((s) => s.type.hasAudio).toList();
+  List<Source> get audioSources => collection.sources.where((s) => s.hasSound).toList();
 
   /// Number of scene items across all scenes that reference [sourceId].
   int usageCount(String sourceId) =>
@@ -250,7 +250,7 @@ class StudioController extends ChangeNotifier {
     var n = 0;
     for (final f in clip) {
       final fits = f.kind.isAudio
-          ? (f.kind.micOnly ? s.type == SourceType.audioInput : s.type.hasAudio)
+          ? (f.kind.micOnly ? s.type == SourceType.audioInput : s.hasSound)
           : s.type.isVisual;
       if (!fits) continue;
       s.filters.add(SourceFilter(

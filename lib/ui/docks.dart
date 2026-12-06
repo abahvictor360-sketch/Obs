@@ -494,7 +494,7 @@ class _MixerChannel extends StatelessWidget {
               ),
               const SizedBox(width: 4),
               if (isMic) _MicAdjustButton(source: source),
-              if (source.type.hasSyncOffset) _SyncOffsetButton(source: source),
+              if (source.hasSoundSyncOffset) _SyncOffsetButton(source: source),
               IconButton(
                 icon: Icon(
                   Icons.auto_awesome_outlined,

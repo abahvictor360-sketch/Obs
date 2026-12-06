@@ -11,7 +11,7 @@ import 'theme.dart';
 /// starting with [sourceId] or the first source that takes filters.
 Future<void> showFiltersWindow(BuildContext context, {String? sourceId}) async {
   final studio = AppScope.of(context).studio;
-  final choices = studio.sources.where((s) => s.type.isVisual || s.type.hasAudio);
+  final choices = studio.sources.where((s) => s.type.isVisual || s.hasSound);
   final source = (sourceId == null ? null : studio.sourceById(sourceId)) ?? choices.firstOrNull;
   if (source == null) {
     ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Add a source first')));
@@ -78,14 +78,14 @@ class _FiltersPanelState extends State<FiltersPanel> {
     final source = (_sourceId == null ? null : studio.sourceById(_sourceId!)) ?? widget.source;
     final available = [
       if (source.type.isVisual) ...FilterKind.values.where((k) => !k.isAudio),
-      if (source.type.hasAudio) FilterKind.gain,
+      if (source.hasSound) FilterKind.gain,
       if (source.type == SourceType.audioInput) ...FilterKind.values.where((k) => k.micOnly),
     ];
     final filters = source.filters;
     final selected = filters.where((f) => f.id == _selected).firstOrNull ?? filters.firstOrNull;
     final item = source.id == widget.source.id ? widget.item : null;
     final legacy = item != null && !item.color.isNeutral;
-    final choices = studio.sources.where((s) => s.type.isVisual || s.type.hasAudio).toList();
+    final choices = studio.sources.where((s) => s.type.isVisual || s.hasSound).toList();
 
     return ListView(padding: const EdgeInsets.all(16), children: [
       // Like OBS's Filters window: pick any source and edit its filters.

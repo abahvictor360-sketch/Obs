@@ -107,6 +107,11 @@ enum SourceType {
       SourceType.values.firstWhere((t) => t.name == name, orElse: () => SourceType.color);
 }
 
+/// A Network Video source whose phone app sends its microphone too (IP
+/// Webcam's audio stream), unless its "sound" setting is off.
+bool networkVideoSound(Map<String, dynamic> settings) =>
+    (settings['kind'] as String?) == 'ipWebcam' && settings['sound'] != false;
+
 /// A global source. [settings] is a free-form JSON map whose keys depend on
 /// [type] (see [SourceDefaults]).
 class Source {
@@ -178,6 +183,15 @@ class Source {
         muted: muted,
         filters: [for (final f in filters) f.copy()],
       );
+
+  /// Has its own sound in the mix (and a fader in the Audio Mixer).
+  bool get hasSound => type.hasAudio || (type == SourceType.networkVideo && networkVideoSound(settings));
+
+  /// Its sound can be delayed with an audio sync offset.
+  bool get hasSoundSyncOffset => type.hasSyncOffset || (type == SourceType.networkVideo && networkVideoSound(settings));
+
+  /// Its sound arrives live over the network (mixed natively as it comes).
+  bool get isLiveSound => type.isLiveInput || (type == SourceType.networkVideo && networkVideoSound(settings));
 }
 
 /// Default settings for every source type. Keys documented inline.
