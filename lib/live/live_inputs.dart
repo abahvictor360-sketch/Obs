@@ -8,13 +8,20 @@ import '../network_video/network_video_service.dart';
 import '../output/output_engine.dart';
 import '../teleport/teleport_input.dart';
 import '../vcast/vcast_receiver.dart';
+import '../vipad/network_mic.dart';
 import 'rtmp_input_service.dart';
 
 /// Video and sound arriving over the network: NDI® Sources and phones or
 /// encoders streaming RTMP to the tablet.
 class LiveInputs {
-  LiveInputs({NdiInputService? ndi, RtmpInputService? rtmp, TeleportInputService? teleport, VcastReceiverService? vcast})
-      : ndi = ndi ?? NdiInputService(),
+  LiveInputs(
+      {NdiInputService? ndi,
+      RtmpInputService? rtmp,
+      TeleportInputService? teleport,
+      VcastReceiverService? vcast,
+      NetworkMicService? networkMic})
+      : networkMic = networkMic ?? NetworkMicService(),
+        ndi = ndi ?? NdiInputService(),
         rtmp = rtmp ?? RtmpInputService(decoder: _sharedDecoder),
         teleport = teleport ?? TeleportInputService(),
         vcast = vcast ?? VcastReceiverService(decoder: rtmp?.decoder ?? _sharedDecoder);
@@ -22,6 +29,9 @@ class LiveInputs {
   /// One native decoder plugin serves Phone / Encoder and Vcast sources.
   static final StreamInDecoder _sharedDecoder = MethodChannelStreamIn();
   final VcastReceiverService vcast;
+
+  /// Microphones on other devices (Vipad Link, VBAN).
+  final NetworkMicService networkMic;
 
   final NdiInputService ndi;
   final RtmpInputService rtmp;
@@ -32,6 +42,7 @@ class LiveInputs {
     rtmp.dispose();
     teleport.dispose();
     vcast.dispose();
+    networkMic.dispose();
   }
 }
 
@@ -41,6 +52,7 @@ class LiveInputs {
 class LiveInputsTracker {
   LiveInputsTracker(this.studio, this.inputs, {this.output, this.networkVideo}) {
     inputs.ndi.onAudio = _onNdiAudio;
+    inputs.networkMic.onAudio = _onNdiAudio;
     // IP Webcam's sound (Network Video), like an NDI source's.
     networkVideo?.onAudio = _onNdiAudio;
     inputs.teleport.onAudio = _onNdiAudio;
@@ -72,8 +84,11 @@ class LiveInputsTracker {
     final srt = <String, String>{};
     final teleport = <String, String>{};
     final vcast = <String, String>{};
+    final mics = <String, Map<String, dynamic>>{};
     for (final s in studio.activeSources) {
-      if (s.type == SourceType.ndiInput) {
+      if (s.type == SourceType.networkMic) {
+        mics[s.id] = s.settings;
+      } else if (s.type == SourceType.ndiInput) {
         final name = s.settings['ndiName'] as String? ?? '';
         if (name.isNotEmpty) ndi[s.id] = (name, s.settings['lowBandwidth'] as bool? ?? false);
       } else if (s.type == SourceType.vcastReceiver) {
@@ -96,6 +111,7 @@ class LiveInputsTracker {
     inputs.rtmp.sync(rtmp, srt: srt);
     inputs.teleport.sync(teleport);
     inputs.vcast.sync(vcast);
+    inputs.networkMic.sync(mics);
 
     final out = output;
     if (out == null || !out.encoderSupported) return;
@@ -125,6 +141,7 @@ class LiveInputsTracker {
   void dispose() {
     studio.removeListener(_sync);
     inputs.ndi.onAudio = null;
+    inputs.networkMic.onAudio = null;
     networkVideo?.onAudio = null;
     inputs.teleport.onAudio = null;
     inputs.teleport.onDiscovery = null;

@@ -922,6 +922,39 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 3));
   });
+
+  testWidgets('Network Microphone: code and QR for Vipad, VBAN address and stream filter', (tester) async {
+    final (studio, _) = await _pump(tester, const Size(1366, 1024));
+    final item = studio.addNewSource(SourceType.networkMic, name: 'Pastor mic');
+    final src = studio.sourceById(item.sourceId)!;
+    final code = src.settings['code'] as String;
+    expect(code, hasLength(6));
+    final ctx = tester.element(find.byType(Scaffold).first);
+    unawaited(showSourceProperties(ctx, item.id));
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byKey(const ValueKey('netmic-qr')), findsOneWidget);
+    expect(tester.widget<SelectableText>(find.byKey(const ValueKey('netmic-code'))).data,
+        '${code.substring(0, 3)}-${code.substring(3)}');
+    expect(find.byKey(const ValueKey('netmic-status')), findsOneWidget);
+    await tester.tap(find.text('New code'));
+    await tester.pump();
+    expect(studio.sourceById(item.sourceId)!.settings['code'], isNot(code));
+
+    await tester.tap(find.text('VBAN'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(studio.sourceById(item.sourceId)!.settings['mode'], 'vban');
+    expect(find.byKey(const ValueKey('netmic-vban-address')), findsOneWidget);
+    expect(find.byKey(const ValueKey('netmic-vban-status')), findsOneWidget);
+    await tester.enterText(find.byKey(const ValueKey('netmic-vban-stream')), 'Pastor mic');
+    await tester.testTextInput.receiveAction(TextInputAction.done);
+    await tester.pump();
+    expect(studio.sourceById(item.sourceId)!.settings['stream'], 'Pastor mic');
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
 }
 
 /// Records nothing: the "OBS" receiver in the Send to OBS test.

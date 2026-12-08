@@ -17,6 +17,7 @@ import 'source_settings_more.dart';
 import 'live_input_settings.dart';
 import 'theme.dart';
 import 'vcast_ui.dart';
+import 'vipad_ui.dart';
 
 /// Properties / Transform / Filters for one scene item, in a sheet that
 /// leaves the canvas visible so changes can be seen live. The source itself
@@ -213,6 +214,7 @@ IconData sourceIcon(SourceType t) => switch (t) {
       SourceType.color => Icons.format_color_fill,
       SourceType.audioInput => Icons.mic_none,
       SourceType.audioOutput => Icons.volume_up_outlined,
+      SourceType.networkMic => Icons.settings_input_antenna,
       SourceType.scene => Icons.collections_outlined,
       SourceType.plugin => Icons.extension_outlined,
     };
@@ -428,6 +430,8 @@ class _SourceSettingsTab extends StatelessWidget {
         children.add(BrowserSettings(source: source));
       case SourceType.audioOutput:
         children.add(const AudioOutputSettings());
+      case SourceType.networkMic:
+        children.add(NetworkMicSettings(source: source));
     }
     return ListView(padding: const EdgeInsets.all(20), children: children);
   }

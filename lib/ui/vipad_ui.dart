@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:qr_flutter/qr_flutter.dart';
 
 import '../app_scope.dart';
+import '../core/models.dart';
+import '../vcast/vcast_cast.dart' show localIpv4Addresses;
+import '../vipad/network_mic.dart';
 import '../vipad/vban.dart';
 import '../vipad/vipad_link.dart';
 import 'about.dart';
@@ -220,5 +224,232 @@ class _VipadSheetState extends State<VipadSheet> {
         ),
       ),
     );
+  }
+}
+
+/// Properties of a "Network Microphone" source: a microphone on another
+/// device, by Vipad Link (Vipad's Send tab) or VBAN.
+class NetworkMicSettings extends StatefulWidget {
+  const NetworkMicSettings({super.key, required this.source});
+
+  final Source source;
+
+  @override
+  State<NetworkMicSettings> createState() => _NetworkMicSettingsState();
+}
+
+class _NetworkMicSettingsState extends State<NetworkMicSettings> {
+  List<String> _addresses = const [];
+  late final _stream = TextEditingController(text: widget.source.settings['stream'] as String? ?? '');
+
+  @override
+  void initState() {
+    super.initState();
+    localIpv4Addresses().then((a) {
+      if (mounted) setState(() => _addresses = a);
+    });
+  }
+
+  @override
+  void dispose() {
+    _stream.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scope = AppScope.of(context);
+    final svc = scope.liveInputs.networkMic;
+    final s = widget.source.settings;
+    void set(String k, Object v) => scope.studio.updateSourceSettings(widget.source.id, {k: v});
+    final mode = s['mode'] as String? ?? 'vipad';
+    final code = s['code'] as String? ?? '';
+    return ListenableBuilder(
+      listenable: svc,
+      builder: (context, _) {
+        final live = svc.feed(widget.source.id);
+        // Not on Program or Preview yet: still show the code and address,
+        // so the other device can be set up first.
+        final feed = live ?? (NetworkMicFeed(mode, code)..status = 'off');
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            SegmentedButton<String>(
+              key: const ValueKey('netmic-mode'),
+              segments: const [
+                ButtonSegment(value: 'vipad', label: Text('Vipad Link'), icon: Icon(Icons.link)),
+                ButtonSegment(value: 'vban', label: Text('VBAN'), icon: Icon(Icons.lan_outlined)),
+              ],
+              selected: {mode},
+              onSelectionChanged: (v) => set('mode', v.first),
+            ),
+            const SizedBox(height: 12),
+            if (mode == 'vipad')
+              ..._vipad(context, svc, feed, code, s['autoAccept'] == true, set)
+            else
+              ..._vban(svc, feed, set),
+          ],
+        );
+      },
+    );
+  }
+
+  List<Widget> _vipad(
+    BuildContext context,
+    NetworkMicService svc,
+    NetworkMicFeed feed,
+    String code,
+    bool auto,
+    void Function(String, Object) set,
+  ) {
+    final pretty = code.length == 6 ? '${code.substring(0, 3)}-${code.substring(3)}' : code;
+    final status = switch (feed.status) {
+      'listening' => feed.guests.isEmpty ? 'Waiting for a device to send…' : 'Listening',
+      'starting' => 'Starting…',
+      'off' => 'Put this source on Program or Preview to listen.',
+      _ => feed.error ?? 'Not listening',
+    };
+    return [
+      Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            color: Colors.white,
+            padding: const EdgeInsets.all(6),
+            child: QrImageView(
+              key: const ValueKey('netmic-qr'),
+              data: 'https://vipad-five.vercel.app/app.html?link=$code',
+              size: 112,
+            ),
+          ),
+          const SizedBox(width: 16),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Code', style: TextStyle(color: ObsColors.textDim)),
+                SelectableText(
+                  pretty,
+                  key: const ValueKey('netmic-code'),
+                  style: const TextStyle(
+                    fontSize: 32,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: 2,
+                    fontFamily: 'monospace',
+                  ),
+                ),
+                Text(
+                  status,
+                  key: const ValueKey('netmic-status'),
+                  style: TextStyle(color: feed.status == 'error' ? ObsColors.warn : ObsColors.textDim),
+                ),
+                TextButton.icon(
+                  style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                  icon: const Icon(Icons.refresh, size: 16),
+                  label: const Text('New code'),
+                  onPressed: () => set('code', newVipadCode()),
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+      const SizedBox(height: 8),
+      for (final g in feed.guests)
+        ListTile(
+          key: ValueKey('netmic-guest-${g.id}'),
+          contentPadding: EdgeInsets.zero,
+          leading: Icon(
+            g.status == 'connected' ? Icons.mic : Icons.mic_none,
+            color: g.status == 'connected' ? ObsColors.ok : (g.status == 'pending' ? ObsColors.warn : null),
+          ),
+          title: Text(g.name),
+          subtitle: Text(
+            [
+              if (g.device.isNotEmpty) g.device,
+              if (g.quality.isNotEmpty) '${g.quality[0].toUpperCase()}${g.quality.substring(1)}',
+              switch (g.status) {
+                'pending' => 'wants to send',
+                'connected' => 'sending',
+                'reconnecting' => 'reconnecting…',
+                'lost' => 'connection lost',
+                _ => 'connecting…',
+              },
+            ].join(' · '),
+            style: const TextStyle(color: ObsColors.textDim, fontSize: 12),
+          ),
+          trailing: g.status == 'pending'
+              ? Wrap(
+                  spacing: 4,
+                  children: [
+                    FilledButton(
+                      key: const ValueKey('netmic-accept'),
+                      onPressed: () => svc.accept(widget.source.id, g.id),
+                      child: const Text('Accept'),
+                    ),
+                    TextButton(onPressed: () => svc.reject(widget.source.id, g.id), child: const Text('Decline')),
+                  ],
+                )
+              : IconButton(
+                  tooltip: 'Disconnect',
+                  icon: const Icon(Icons.close),
+                  onPressed: () => svc.reject(widget.source.id, g.id, kick: true),
+                ),
+        ),
+      SwitchListTile(
+        key: const ValueKey('netmic-auto'),
+        contentPadding: EdgeInsets.zero,
+        title: const Text('Accept senders without asking'),
+        subtitle: const Text('Anyone with the code can then send.'),
+        value: auto,
+        onChanged: (v) => set('autoAccept', v),
+      ),
+      const Text(
+        'On the other device (phone, tablet or computer): open Vipad (the app, or vipad-five.vercel.app in a '
+        'browser) › Tools › Vipad Link › Send, type this code or scan it, pick the microphone and tap Connect and '
+        'send. Then tap Accept here. Its sound appears in the Audio Mixer with this source\'s name. Pairing needs '
+        'the internet.',
+        style: TextStyle(color: ObsColors.textDim, fontSize: 12),
+      ),
+    ];
+  }
+
+  List<Widget> _vban(NetworkMicService svc, NetworkMicFeed feed, void Function(String, Object) set) {
+    final addr = _addresses.isEmpty ? '<tablet IP>' : _addresses.join('  or  ');
+    final status = feed.status == 'off'
+        ? 'Put this source on Program or Preview to listen.'
+        : svc.vbanError ??
+            (feed.hearing
+                ? 'Receiving ${feed.from} · ${feed.format}'
+                : 'Listening on UDP port ${svc.vbanPort}… nothing received yet');
+    return [
+      SelectableText(
+        'This tablet: $addr (port ${svc.vbanPort})',
+        key: const ValueKey('netmic-vban-address'),
+        style: const TextStyle(fontWeight: FontWeight.w600),
+      ),
+      const SizedBox(height: 4),
+      Text(
+        status,
+        key: const ValueKey('netmic-vban-status'),
+        style: TextStyle(
+          color: svc.vbanError != null ? ObsColors.warn : (feed.hearing ? ObsColors.ok : ObsColors.textDim),
+        ),
+      ),
+      const SizedBox(height: 8),
+      TextField(
+        key: const ValueKey('netmic-vban-stream'),
+        controller: _stream,
+        decoration: const InputDecoration(labelText: 'Only this stream name (optional)', hintText: 'Any stream'),
+        onSubmitted: (v) => set('stream', v.trim()),
+      ),
+      const SizedBox(height: 8),
+      const Text(
+        'Vipad desktop app: Tools › Vipad Link › VBAN › Send to VBAN: type this tablet\'s IP as the Destination, '
+        'Source: My microphone, then Start sending. Voicemeeter or VBAN Talkie: an outgoing VBAN stream to this IP, '
+        'port 6980. Same Wi-Fi; no internet needed.',
+        style: TextStyle(color: ObsColors.textDim, fontSize: 12),
+      ),
+    ];
   }
 }

@@ -581,6 +581,7 @@ class StudioController extends ChangeNotifier {
         return ItemTransform(x: (cw - w * k) / 2, y: (ch - h * k) / 2, width: w * k, height: h * k);
       case SourceType.audioInput:
       case SourceType.audioOutput:
+      case SourceType.networkMic:
         return ItemTransform(width: 0, height: 0);
       case SourceType.scene:
         return ItemTransform(width: cw, height: ch, fit: FitMode.stretch);

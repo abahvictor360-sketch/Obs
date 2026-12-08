@@ -92,3 +92,72 @@ class VbanSender {
     _sock = null;
   }
 }
+
+/// One received VBAN audio packet.
+class VbanAudio {
+  const VbanAudio(this.streamName, this.sampleRate, this.channels, this.frame, this.samples);
+  final String streamName;
+  final int sampleRate, channels, frame;
+
+  /// Interleaved float samples.
+  final Float32List samples;
+}
+
+/// Decodes a VBAN audio packet (16/24-bit PCM or 32-bit float), or null for
+/// anything else (text, serial, other codecs, not VBAN).
+VbanAudio? parseVbanPacket(Uint8List p) {
+  if (p.length < 28 || p[0] != 0x56 || p[1] != 0x42 || p[2] != 0x41 || p[3] != 0x4E) return null;
+  if ((p[4] & 0xE0) != 0) return null; // not audio
+  final srIndex = p[4] & 0x1F;
+  if (srIndex >= _rates.length) return null;
+  final frames = p[5] + 1, channels = p[6] + 1;
+  if ((p[7] & 0xF0) != 0) return null; // compressed codecs
+  final bytes = switch (p[7] & 0x07) { 0x01 => 2, 0x02 => 3, 0x04 => 4, _ => 0 };
+  if (bytes == 0) return null;
+  final n = frames * channels;
+  if (p.length < 28 + n * bytes) return null;
+  final b = ByteData.sublistView(p);
+  final out = Float32List(n);
+  for (var i = 0; i < n; i++) {
+    final o = 28 + i * bytes;
+    out[i] = switch (bytes) {
+      2 => b.getInt16(o, Endian.little) / 32768,
+      3 => (((p[o] | (p[o + 1] << 8) | (p[o + 2] << 16)) << 8).toSigned(32) >> 8) / 8388608,
+      _ => b.getFloat32(o, Endian.little),
+    };
+  }
+  var end = 8;
+  while (end < 24 && p[end] != 0) {
+    end++;
+  }
+  final name = String.fromCharCodes(p.sublist(8, end));
+  return VbanAudio(name, _rates[srIndex], channels, b.getUint32(24, Endian.little), out);
+}
+
+/// Listens for VBAN streams (from the Vipad desktop app's "Send to VBAN",
+/// Voicemeeter, VBAN Talkie...) and hands their sound out by stream name.
+class VbanReceiver {
+  VbanReceiver({this.port = kVbanPort});
+  final int port;
+  RawDatagramSocket? _sock;
+
+  /// A packet arrived: its sound, and the sender's address.
+  void Function(VbanAudio audio, String from)? onAudio;
+
+  Future<void> start() async {
+    final s = await RawDatagramSocket.bind(InternetAddress.anyIPv4, port, reuseAddress: true);
+    _sock = s;
+    s.listen((e) {
+      if (e != RawSocketEvent.read) return;
+      for (var dg = s.receive(); dg != null; dg = s.receive()) {
+        final a = parseVbanPacket(dg.data);
+        if (a != null) onAudio?.call(a, dg.address.address);
+      }
+    });
+  }
+
+  void stop() {
+    _sock?.close();
+    _sock = null;
+  }
+}

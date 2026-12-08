@@ -189,6 +189,7 @@ class SourceRenderer extends StatelessWidget {
         return showPlaceholder ? ScreenSourceCard(source: source) : const ColoredBox(color: Colors.black);
       case SourceType.audioInput:
       case SourceType.audioOutput:
+      case SourceType.networkMic:
         return const SizedBox.shrink();
       case SourceType.scene:
         return _NestedSceneSource(source: source, showPlaceholder: showPlaceholder);

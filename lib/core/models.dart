@@ -62,6 +62,10 @@ enum SourceType {
   /// recording permission, like Screen Capture.
   audioOutput('Audio Output Capture'),
 
+  /// A microphone on another device (Vipad's "Send" over Vipad Link, or a
+  /// VBAN sender such as the Vipad desktop app or Voicemeeter), as a sound.
+  networkMic('Network Microphone (Vipad / VBAN)'),
+
   /// Another scene shown inside this one (OBS's nested scenes; also how to
   /// group items that move together).
   scene('Scene'),
@@ -73,7 +77,8 @@ enum SourceType {
   final String label;
 
   /// Whether the source produces pixels on the canvas.
-  bool get isVisual => this != SourceType.audioInput && this != SourceType.audioOutput;
+  bool get isVisual =>
+      this != SourceType.audioInput && this != SourceType.audioOutput && this != SourceType.networkMic;
 
   /// Whether the source shows up in the audio mixer.
   /// Screen Capture carries the audio of other apps (games, videos).
@@ -85,7 +90,8 @@ enum SourceType {
       this == SourceType.ndiInput ||
       this == SourceType.rtmpInput ||
       this == SourceType.teleportInput ||
-      this == SourceType.vcastReceiver;
+      this == SourceType.vcastReceiver ||
+      this == SourceType.networkMic;
 
   /// Sound that can be delayed with an audio sync offset.
   bool get hasSyncOffset =>
@@ -94,17 +100,26 @@ enum SourceType {
       this == SourceType.ndiInput ||
       this == SourceType.rtmpInput ||
       this == SourceType.teleportInput ||
-      this == SourceType.vcastReceiver;
+      this == SourceType.vcastReceiver ||
+      this == SourceType.networkMic;
 
   /// Sources that arrive over the network with their own sound.
   bool get isLiveInput =>
       this == SourceType.ndiInput ||
       this == SourceType.rtmpInput ||
       this == SourceType.teleportInput ||
-      this == SourceType.vcastReceiver;
+      this == SourceType.vcastReceiver ||
+      this == SourceType.networkMic;
 
   static SourceType fromName(String name) =>
       SourceType.values.firstWhere((t) => t.name == name, orElse: () => SourceType.color);
+}
+
+/// A Vipad Link code: 6 letters/digits that are easy to read aloud (no 0/O, 1/I/L).
+String newVipadCode([math.Random? rnd]) {
+  const alphabet = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+  final r = rnd ?? math.Random.secure();
+  return List.generate(6, (_) => alphabet[r.nextInt(alphabet.length)]).join();
 }
 
 /// A Network Video source whose phone app sends its microphone too (IP
@@ -228,6 +243,14 @@ class SourceDefaults {
         return {
           'ndiName': '', // "MACHINE (Source)" as NDI lists it
           'lowBandwidth': false, // NDI's preview stream: less Wi-Fi and CPU
+        };
+      case SourceType.networkMic:
+        return {
+          'mode': 'vipad', // vipad (Vipad Link) | vban
+          // The code a Vipad sender types (Vipad › Vipad Link › Send).
+          'code': newVipadCode(),
+          'autoAccept': false, // accept every sender without asking
+          'stream': '', // VBAN: only this stream name (empty = any)
         };
       case SourceType.vcastReceiver:
         return {
