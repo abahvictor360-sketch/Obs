@@ -21,6 +21,7 @@ import 'filters_panel.dart';
 import 'projector_menu.dart';
 import 'update_prompt.dart';
 import 'vcast_ui.dart';
+import 'vipad_ui.dart';
 import 'video_call.dart';
 import 'item_menu.dart';
 import 'plugins_screen.dart';
@@ -221,6 +222,8 @@ class ObsMenuBar extends StatelessWidget {
                 icon: Icons.public, key: const ValueKey('menu-web-view')),
             item('Send Program to OBS (Vcast)…', () => showVcastSendSheet(context),
                 icon: Icons.send_to_mobile_outlined, key: const ValueKey('menu-vcast-send')),
+            item('Send Sound to Vipad…', () => showVipadSheet(context),
+                icon: Icons.graphic_eq, key: const ValueKey('menu-vipad')),
             item('Send to a Video Call…', () => showVideoCallSheet(context),
                 icon: Icons.video_call_outlined, key: const ValueKey('menu-video-call')),
           ],

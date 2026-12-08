@@ -99,9 +99,11 @@ class FakeEncoder implements EncoderBackend {
   @override
   Future<void> setScreenAudioGain(double gain) async {}
   @override
-  Future<void> setPcmTap(bool enabled) async {}
+  Future<void> setPcmTap(bool enabled) async => pcmTaps.add(enabled);
+  final pcmTaps = <bool>[];
+  final pcmCtl = StreamController<PcmChunk>.broadcast(sync: true);
   @override
-  Stream<PcmChunk> get pcm => const Stream.empty();
+  Stream<PcmChunk> get pcm => pcmCtl.stream;
   @override
   Future<String?> startMp4Recording() async => mp4Path;
   @override
@@ -862,6 +864,44 @@ void main() {
       rx.sync({});
       rx.dispose();
     });
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('Tools › Send Sound to Vipad: VBAN starts and stops; a bad Vipad Link code is explained', (tester) async {
+    final enc = FakeEncoder(supported: true);
+    final (_, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
+    Future<void> settle([int n = 6]) async {
+      for (var i = 0; i < n; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 60)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    await tester.tap(find.text('Tools'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('menu-vipad')));
+    await settle();
+    expect(find.text('Send Sound to Vipad'), findsOneWidget);
+
+    // VBAN to a computer.
+    await tester.enterText(find.byKey(const ValueKey('vban-host')), '127.0.0.1');
+    await tester.ensureVisible(find.byKey(const ValueKey('vban-start')));
+    await tester.tap(find.byKey(const ValueKey('vban-start')));
+    await settle();
+    expect(output.vbanActive, isTrue);
+    expect(enc.pcmTaps.last, isTrue);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('vban-status'))).data, 'Sending to 127.0.0.1:6980 as "OBSpad"');
+    await tester.tap(find.byKey(const ValueKey('vban-stop')));
+    await settle();
+    expect(output.vbanActive, isFalse);
+
+    // Vipad Link: a code that isn't one.
+    await tester.enterText(find.byKey(const ValueKey('vipad-code')), 'hello');
+    await tester.tap(find.byKey(const ValueKey('vipad-join')));
+    await settle();
+    expect(tester.widget<Text>(find.byKey(const ValueKey('vipad-link-status'))).data, contains('6-letter code'));
+    expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 3));
   });

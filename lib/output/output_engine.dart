@@ -11,6 +11,8 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../vcast/vcast_caster.dart';
 import '../vcast/vcast_sender.dart';
+import '../vipad/vban.dart';
+import '../vipad/vipad_link.dart';
 import '../teleport/teleport_output.dart';
 import '../core/models.dart';
 import '../core/studio_controller.dart';
@@ -503,11 +505,15 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
 
   /// The mixed sound goes to NDI and Teleport while either is on.
   Future<void> _updatePcmTap() async {
-    final want = ndiActive || teleportActive;
+    final want = ndiActive || teleportActive || vbanActive || _pcmListeners.isNotEmpty;
     if (want) {
       _pcmSub ??= backend.pcm.listen((c) {
         if (ndiActive) ndi.sendAudio(c.samples, c.sampleRate, c.channels);
         teleport.sendAudio(c.samples, c.sampleRate, c.channels);
+        vban?.send(c.samples, c.sampleRate, c.channels);
+        for (final l in List.of(_pcmListeners)) {
+          l(c);
+        }
       });
     } else {
       await _pcmSub?.cancel();
@@ -516,6 +522,79 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     try {
       await backend.setPcmTap(want);
     } catch (_) {}
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sound to Vipad: VBAN (Vipad desktop, Voicemeeter) and Vipad Link
+
+  /// The Program's sound to a Vipad receiver with Vipad Link (WebRTC).
+  late final VipadLinkSender vipadLink = VipadLinkSender(subscribe: listenToSound)..addListener(notifyListeners);
+
+  /// Sending sound to Vipad (VBAN or Vipad Link).
+  bool get vipadBusy => vbanActive || vipadLink.active;
+
+  /// The Program's sound as a VBAN stream, while on.
+  VbanSender? vban;
+  bool get vbanActive => vban != null;
+  String? vbanError;
+
+  /// Other users of the mixed sound (Vipad Link).
+  final List<void Function(PcmChunk)> _pcmListeners = [];
+
+  /// Starts sending the Program's sound with VBAN to [host] (Vipad on a
+  /// computer, Voicemeeter, or 255.255.255.255 for everyone on the network).
+  Future<void> startVban({required String host, int port = kVbanPort, String streamName = 'OBSpad'}) async {
+    await stopVban();
+    vbanError = null;
+    if (!encoderSupported) {
+      vbanError = 'Sending sound needs the Android or iPad app.';
+      notifyListeners();
+      return;
+    }
+    final v = VbanSender(host: host, port: port, streamName: streamName);
+    try {
+      await v.start();
+      vban = v;
+      await _ensureEncoder();
+      await _updatePcmTap();
+    } catch (e) {
+      v.stop();
+      vban = null;
+      vbanError = 'Could not send to $host: $e';
+    }
+    _updateWakelock();
+    notifyListeners();
+  }
+
+  Future<void> stopVban() async {
+    final v = vban;
+    if (v == null) return;
+    vban = null;
+    v.stop();
+    await _updatePcmTap();
+    await _maybeStopEncoder();
+    _updateWakelock();
+    notifyListeners();
+  }
+
+  /// Receives the Program's mixed sound (float PCM) until the returned
+  /// function is called; the encoder runs meanwhile.
+  Future<void Function()> listenToSound(void Function(PcmChunk) onPcm) async {
+    _pcmListeners.add(onPcm);
+    await _ensureEncoder();
+    await _updatePcmTap();
+    _updateWakelock();
+    notifyListeners();
+    var done = false;
+    return () {
+      if (done) return;
+      done = true;
+      _pcmListeners.remove(onPcm);
+      _updatePcmTap().then((_) => _maybeStopEncoder()).then((_) {
+        _updateWakelock();
+        notifyListeners();
+      });
+    };
   }
 
   // ---------------------------------------------------------------------------
@@ -745,7 +824,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       await _stopEncoderNow();
       try {
         await _ensureEncoder();
-        if (ndiActive || teleportActive) await backend.setPcmTap(true);
+        if (ndiActive || teleportActive || vbanActive || _pcmListeners.isNotEmpty) await backend.setPcmTap(true);
         await _applyJpegTap();
       } catch (e) {
         _error('Could not apply the new video settings: $e');
@@ -772,7 +851,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     } finally {
       _forceOutputSize = false;
     }
-    if (ndiActive || teleportActive) await backend.setPcmTap(true);
+    if (ndiActive || teleportActive || vbanActive || _pcmListeners.isNotEmpty) await backend.setPcmTap(true);
     await _applyJpegTap();
   }
 
@@ -816,7 +895,8 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _maybeStopEncoder() async {
-    if (!_encoderRunning || isStreaming || isRecording || ndiActive || teleportActive || replayActive || vcastBusy) {
+    if (!_encoderRunning || isStreaming || isRecording || ndiActive || teleportActive || replayActive || vcastBusy ||
+        vbanActive || _pcmListeners.isNotEmpty) {
       return;
     }
     await _stopEncoderNow();
@@ -1148,6 +1228,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       if (teleportActive) 'Teleport',
       if (vcast.active) 'Casting to TV',
       if (vcastSender.active) 'Sending to OBS',
+      if (vbanActive || _pcmListeners.isNotEmpty) 'Sending sound to Vipad',
       if (replayActive) 'Replay buffer',
     ];
     final text = parts.isEmpty ? null : parts.join(' · ');
@@ -1155,7 +1236,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       _liveText = text;
       backend.setLiveOutput(text).catchError((_) {});
     }
-    final on = (isStreaming || isRecording || ndiActive || teleportActive || replayActive || vcastBusy ||
+    final on = (isStreaming || isRecording || ndiActive || teleportActive || replayActive || vcastBusy || vbanActive ||
             _externalPresenting) &&
         studio.settings.keepScreenOn;
     WakelockPlus.toggle(enable: on).catchError((_) {});
@@ -1192,6 +1273,8 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     teleport.stop();
     vcast.stopAll();
     vcastSender.dispose();
+    vban?.stop();
+    vipadLink.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

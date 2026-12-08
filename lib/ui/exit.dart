@@ -16,7 +16,7 @@ Future<void> Function()? debugExitOverride;
 Future<void> exitApp(BuildContext context) async {
   final scope = AppScope.of(context);
   final out = scope.output;
-  final busy = out.isStreaming || out.isRecording || out.ndiActive || out.teleportActive || out.vcastBusy;
+  final busy = out.isStreaming || out.isRecording || out.ndiActive || out.teleportActive || out.vcastBusy || out.vipadBusy;
   final ok = await confirm(
     context,
     title: 'Exit OBSpad?',
@@ -28,6 +28,7 @@ Future<void> exitApp(BuildContext context) async {
             if (out.teleportActive) 'sending Teleport',
             if (out.vcast.active) 'casting to a TV',
             if (out.vcastSender.active) 'sending to OBS',
+            if (out.vipadBusy) 'sending sound to Vipad',
           ].join(' and ')}. Exiting stops ${out.isStreaming || out.isRecording ? 'it' : 'sending'}'
             '${out.isRecording ? ' and saves the recording' : ''}. Your scenes and settings are saved.'
         : 'Your scenes and settings are saved.',
@@ -47,6 +48,8 @@ Future<void> exitApp(BuildContext context) async {
   if (out.teleportActive) await safely(out.stopTeleport);
   if (out.vcast.active) await safely(out.vcast.stopAll);
   if (out.vcastSender.active) await safely(out.vcastSender.stopAll);
+  if (out.vbanActive) await safely(out.stopVban);
+  if (out.vipadLink.active) await safely(out.vipadLink.leave);
   await safely(scope.studio.save);
   if (debugExitOverride != null) return debugExitOverride!();
   if (kIsWeb) return;

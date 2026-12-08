@@ -73,6 +73,7 @@ flutter:
   assets:
     - assets/logo.png
     - assets/developer.jpg
+    - assets/vipad/realtime-js.min.js
 
   shaders:
     - shaders/key.frag
