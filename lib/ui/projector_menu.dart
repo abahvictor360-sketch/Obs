@@ -96,6 +96,11 @@ Future<void> showProjectorMenu(BuildContext context, Offset globalPosition) asyn
       entry('Show in a web browser…', () => showVcastCastSheet(context, web: true),
           icon: Icons.public, key: const ValueKey('projector-web-view'),
           subtitle: 'Any screen on this Wi-Fi: laptop, phone, TV browser'),
+      entry('Send to OBS (Vcast)…', () => showVcastSendSheet(context),
+          icon: Icons.send_to_mobile_outlined, key: const ValueKey('projector-vcast-send'),
+          subtitle: scope.output.vcastSender.active
+              ? 'Sending · ${scope.output.vcastSender.connected} OBS'
+              : 'OBS Studio on a computer, Vcast Screen Receiver'),
       entry('Video call…', () => showVideoCallSheet(context),
           icon: Icons.video_call_outlined, key: const ValueKey('projector-video-call'),
           subtitle: 'Zoom, Google Meet, WhatsApp, Telegram'),

@@ -10,6 +10,7 @@ import 'package:flutter/widgets.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../vcast/vcast_caster.dart';
+import '../vcast/vcast_sender.dart';
 import '../teleport/teleport_output.dart';
 import '../core/models.dart';
 import '../core/studio_controller.dart';
@@ -28,11 +29,32 @@ enum OutputStatus { idle, starting, active, reconnecting, stopping }
 /// One encoder is shared by the stream and the recording; each has its own
 /// [AvPackager] so they can start/stop independently.
 class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
-  OutputEngine({required this.studio, EncoderBackend? backend, NdiOutputSink? ndi, TeleportOutput? teleport, VcastCaster? vcast})
+  OutputEngine(
+      {required this.studio,
+      EncoderBackend? backend,
+      NdiOutputSink? ndi,
+      TeleportOutput? teleport,
+      VcastCaster? vcast,
+      VcastSender? vcastSender})
       : backend = backend ?? MethodChannelEncoder() {
     this.ndi = ndi ?? createNdiOutput(onChanged: notifyListeners);
     this.teleport = teleport ?? TeleportOutput();
     this.vcast = vcast ?? VcastCaster();
+    // Send Program to OBS (Vcast Screen Receiver).
+    this.vcastSender = vcastSender ?? VcastSender();
+    this.vcastSender
+      ..onStart = (() async {
+        await _ensureEncoder();
+        this.vcastSender.primeConfig(_videoConfig, _audioConfig);
+        _updateWakelock();
+        notifyListeners();
+      })
+      ..onStop = (() async {
+        await _maybeStopEncoder();
+        _updateWakelock();
+        notifyListeners();
+      })
+      ..onWantKeyframe = (() => this.backend.requestKeyframe().catchError((_) {}));
     this.vcast
       ..onStart = (() async {
         await _ensureEncoder();
@@ -73,6 +95,12 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
 
   /// Vcast: the Program cast to TVs and players (DLNA + MPEG-TS link).
   late final VcastCaster vcast;
+
+  /// Send Program to OBS with Vcast.
+  late final VcastSender vcastSender;
+
+  /// Casting to TVs / browsers or sending to OBS.
+  bool get vcastBusy => vcast.active || vcastSender.active;
 
   /// Teleport program output (built-in "Teleport Output" plugin).
   late final TeleportOutput teleport;
@@ -671,7 +699,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
   /// Only "Cast to a TV" uses the encoder: TVs are 16:9 Full HD or 4K, so
   /// cast at least 1920x1080 (the TV scales it to fill the screen).
   bool get _castOnly =>
-      vcast.active && !isStreaming && !isRecording && !replayActive && !ndiActive && !teleportActive;
+      vcastBusy && !isStreaming && !isRecording && !replayActive && !ndiActive && !teleportActive;
 
   static const kCastMinWidth = 1920, kCastMinHeight = 1080;
 
@@ -788,7 +816,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _maybeStopEncoder() async {
-    if (!_encoderRunning || isStreaming || isRecording || ndiActive || teleportActive || replayActive || vcast.active) {
+    if (!_encoderRunning || isStreaming || isRecording || ndiActive || teleportActive || replayActive || vcastBusy) {
       return;
     }
     await _stopEncoderNow();
@@ -819,6 +847,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     }
     _toStream(p);
     vcast.push(p);
+    vcastSender.push(p);
     _recordPackager?.push(p);
     if (replayActive) _keepForReplay(p);
   }
@@ -1118,6 +1147,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       if (ndiActive) 'NDI',
       if (teleportActive) 'Teleport',
       if (vcast.active) 'Casting to TV',
+      if (vcastSender.active) 'Sending to OBS',
       if (replayActive) 'Replay buffer',
     ];
     final text = parts.isEmpty ? null : parts.join(' · ');
@@ -1125,7 +1155,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       _liveText = text;
       backend.setLiveOutput(text).catchError((_) {});
     }
-    final on = (isStreaming || isRecording || ndiActive || teleportActive || replayActive || vcast.active ||
+    final on = (isStreaming || isRecording || ndiActive || teleportActive || replayActive || vcastBusy ||
             _externalPresenting) &&
         studio.settings.keepScreenOn;
     WakelockPlus.toggle(enable: on).catchError((_) {});
@@ -1161,6 +1191,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     if (ndiActive) ndi.stop();
     teleport.stop();
     vcast.stopAll();
+    vcastSender.dispose();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }

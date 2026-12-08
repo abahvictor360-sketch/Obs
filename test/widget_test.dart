@@ -3,6 +3,8 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:obs_tablet/live/rtmp_input_service.dart' show StreamInDecoder;
+import 'package:obs_tablet/vcast/vcast_receiver.dart';
 import 'package:obs_tablet/core/models.dart';
 import 'package:obs_tablet/core/storage.dart';
 import 'package:obs_tablet/core/studio_controller.dart';
@@ -818,6 +820,52 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
+  testWidgets('Tools › Send Program to OBS: finds the receiver, sends, shows it, stops', (tester) async {
+    final enc = FakeEncoder(supported: true);
+    final (_, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
+    // "OBS": a Vcast Screen Receiver on this machine (OBSpad's own, same protocol).
+    late VcastReceiverService rx;
+    final decoder = _RxDecoder();
+    await tester.runAsync(() async {
+      rx = VcastReceiverService(decoder: decoder, basePort: 25000 + DateTime.now().millisecond * 7);
+      rx.sync({'obs': 'Hall OBS'});
+      while (rx.feed('obs')?.port == 0) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+    });
+    Future<void> settle(int n) async {
+      for (var i = 0; i < n; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 150)));
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+    }
+
+    await tester.tap(find.text('Tools'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('menu-vcast-send')));
+    await settle(40); // the search: two rounds of discovery
+    final row = find.text('Hall OBS');
+    expect(row, findsOneWidget);
+    await tester.tap(find.descendant(of: find.ancestor(of: row, matching: find.byType(ListTile)), matching: find.text('Send')));
+    await settle(12);
+    expect(output.vcastSender.connected, 1);
+    expect(output.vcastBusy, isTrue);
+    expect(tester.widget<Text>(find.byKey(const ValueKey('vcast-send-status'))).data, startsWith('Sending to Hall OBS'));
+    expect(rx.feed('obs')!.state, VcastReceiverState.live);
+    expect(find.byKey(const ValueKey('vcast-sound')), findsOneWidget);
+    await tester.tap(find.text('Stop'));
+    await settle(6);
+    expect(output.vcastSender.active, isFalse);
+    expect(tester.takeException(), isNull);
+    await tester.runAsync(() async {
+      rx.sync({});
+      rx.dispose();
+    });
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
   testWidgets('Teleport: source properties list senders; the plugin shows its settings', (tester) async {
     final (studio, _) = await _pump(tester, const Size(1366, 1024));
     final item = studio.addNewSource(SourceType.teleportInput, name: 'OBS PC');
@@ -834,4 +882,24 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 3));
   });
+}
+
+/// Records nothing: the "OBS" receiver in the Send to OBS test.
+class _RxDecoder implements StreamInDecoder {
+  @override
+  void Function(String id, int width, int height)? onSize;
+  @override
+  void Function(String id, String message)? onError;
+  @override
+  Future<int?> open(String id) async => 1;
+  @override
+  void videoConfig(String id, Uint8List avcc) {}
+  @override
+  void video(String id, Uint8List data, {required bool keyframe}) {}
+  @override
+  void audioConfig(String id, Uint8List asc) {}
+  @override
+  void audio(String id, Uint8List data) {}
+  @override
+  void close(String id) {}
 }

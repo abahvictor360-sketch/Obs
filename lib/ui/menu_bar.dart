@@ -219,6 +219,8 @@ class ObsMenuBar extends StatelessWidget {
                 icon: Icons.connected_tv, key: const ValueKey('menu-vcast')),
             item('Show Program in a Web Browser…', () => showVcastCastSheet(context, web: true),
                 icon: Icons.public, key: const ValueKey('menu-web-view')),
+            item('Send Program to OBS (Vcast)…', () => showVcastSendSheet(context),
+                icon: Icons.send_to_mobile_outlined, key: const ValueKey('menu-vcast-send')),
             item('Send to a Video Call…', () => showVideoCallSheet(context),
                 icon: Icons.video_call_outlined, key: const ValueKey('menu-video-call')),
           ],

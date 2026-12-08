@@ -4,6 +4,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -15,6 +16,7 @@ import 'package:obs_tablet/vcast/vcast_cast.dart';
 import 'package:obs_tablet/vcast/vcast_caster.dart';
 import 'package:obs_tablet/vcast/vcast_protocol.dart';
 import 'package:obs_tablet/vcast/vcast_receiver.dart';
+import 'package:obs_tablet/vcast/vcast_sender.dart';
 
 import 'live_inputs_test.dart' show FakeDecoder;
 
@@ -582,4 +584,123 @@ const {chromium} = require('playwright');
       dir.deleteSync(recursive: true);
     }
   }, skip: _hasTools && _hasFfmpeg ? false : 'Vcast test tools or ffmpeg not available');
+
+  test('Send Program to OBS: Vcast\'s reference receiver finds OBSpad\'s picture and sound valid', () async {
+    final dir = Directory.systemTemp.createTempSync('vcastsend');
+    final (packets, asc) = await _encoderPackets(dir, 10);
+    // The OBS side, as in the Vcast repo (android/tools/mock_receiver.py), on free ports.
+    final port = 21000 + Random().nextInt(20000), disc = port + 1;
+    final obs = await Process.start('python3', [
+      '$_vcast/android/tools/mock_receiver.py', '--name', 'Church PC', '--port', '$port',
+      '--discovery-port', '$disc', '--out', dir.path, '--once',
+    ]);
+    final log = StringBuffer();
+    obs.stdout.transform(utf8.decoder).listen(log.write);
+    obs.stderr.transform(utf8.decoder).listen(log.write);
+    final sender = VcastSender(discoveryPort: disc, deviceName: 'OBSpad test');
+    var keyframes = 0, started = 0;
+    sender
+      ..onWantKeyframe = (() => keyframes++)
+      ..onStart = (() async => started++);
+    var stop = false;
+    try {
+      await until(() => log.toString().contains('stream: listening'));
+      // Found by discovery, by name.
+      await sender.search();
+      final r = sender.receivers.firstWhere((r) => r.name == 'Church PC');
+      expect(r.port, port);
+      sender.push(_videoConfig(packets));
+      sender.push(EncodedPacket(isVideo: false, isConfig: true, isKeyframe: false, ptsUs: 0, data: asc));
+      await sender.sendTo(r);
+      expect(started, 1);
+      await until(() => sender.connected == 1);
+      expect(sender.links[r.key]!.remoteName, 'Church PC');
+      expect(keyframes, greaterThan(0));
+      // 4 seconds of Program, then stop (BYE).
+      final feeder = feedLoop(_SenderSink(sender), packets, 10000000, () => stop);
+      await Future<void>.delayed(const Duration(seconds: 4));
+      stop = true;
+      await feeder;
+      await sender.stopAll();
+      expect(await obs.exitCode.timeout(const Duration(seconds: 10)), 0, reason: '$log');
+      final out = log.toString();
+      expect(out, contains('handshake OK'));
+      expect(out, contains('HELLO {'));
+      expect(out, contains('OBSpad test'));
+      expect(out, contains('VIDEO_CONFIG codec=H.264'));
+      expect(out, contains('640x360'));
+      expect(out, contains('AUDIO_CONFIG codec=1 rate=48000 channels=2'));
+      expect(out, contains('] BYE'));
+      expect(out, isNot(contains('without BYE')));
+      expect(out, contains('0 warnings, 0 errors'));
+      // What OBS receives decodes cleanly: picture and sound.
+      final h264 = Directory(dir.path).listSync().whereType<File>().firstWhere((f) => f.path.endsWith('.h264'));
+      final aac = Directory(dir.path).listSync().whereType<File>().firstWhere((f) => f.path.endsWith('.aac') && !f.path.endsWith('a.aac'));
+      final v = (_probe(h264.path)['streams'] as List).cast<Map>().single;
+      expect((v['codec_name'], v['width'], v['height']), ('h264', 640, 360));
+      expect(int.parse('${v['nb_read_frames']}'), greaterThan(100));
+      expect('${Process.runSync('ffmpeg', ['-v', 'error', '-i', h264.path, '-f', 'null', '-']).stderr}'.trim(), isEmpty);
+      final a = (_probe(aac.path)['streams'] as List).cast<Map>().single;
+      expect((a['codec_name'], a['sample_rate'], a['channels']), ('aac', '48000', 2));
+      expect(int.parse('${a['nb_read_frames']}'), greaterThan(150));
+    } finally {
+      stop = true;
+      await sender.stopAll();
+      obs.kill();
+      dir.deleteSync(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)), skip: File('$_vcast/android/tools/mock_receiver.py').existsSync() && _hasFfmpeg ? false : 'Vcast mock receiver or ffmpeg not available');
+
+  test('Send Program to OBS: another OBSpad\'s Vcast Screen Receiver shows it, and it reconnects', () async {
+    final dir = Directory.systemTemp.createTempSync('vcastsend2');
+    final (packets, asc) = await _encoderPackets(dir, 10);
+    final decoder = FakeDecoder();
+    final rx = VcastReceiverService(decoder: decoder, basePort: 23000 + Random().nextInt(20000));
+    rx.sync({'s1': 'Hall OBSpad'});
+    final sender = VcastSender(deviceName: 'Front tablet');
+    var stop = false;
+    try {
+      await until(() => rx.feed('s1')!.port != 0);
+      final r = VcastSender.parseAddress('127.0.0.1:${rx.feed('s1')!.port}')!;
+      sender.push(_videoConfig(packets));
+      sender.push(EncodedPacket(isVideo: false, isConfig: true, isKeyframe: false, ptsUs: 0, data: asc));
+      await sender.sendTo(r);
+      final feeder = feedLoop(_SenderSink(sender), packets, 10000000, () => stop);
+      await until(() => rx.feed('s1')!.state == VcastReceiverState.live && rx.feed('s1')!.device == 'Front tablet');
+      await until(() => decoder.calls.where((c) => c.startsWith('video s1')).length > 30);
+      expect(decoder.calls.firstWhere((c) => c.startsWith('video s1')), endsWith(' key'));
+      expect(decoder.calls, contains('audioConfig s1 ${asc.join(',')}'));
+      await until(() => decoder.calls.where((c) => c.startsWith('audio s1')).length > 30);
+
+      // The receiver goes away (OBS closed) and comes back: OBSpad reconnects.
+      final port = rx.feed('s1')!.port;
+      rx.sync({});
+      await until(() => sender.links[r.key]!.state != VcastSendState.sending);
+      decoder.calls.clear();
+      final rx2 = VcastReceiverService(decoder: decoder, basePort: port);
+      rx2.sync({'s1': 'Hall OBSpad'});
+      await until(() => decoder.calls.where((c) => c.startsWith('video s1')).length > 10,
+          timeout: const Duration(seconds: 15));
+      expect(sender.links[r.key]!.state, VcastSendState.sending);
+      stop = true;
+      await feeder;
+      await sender.stopAll();
+      await until(() => rx2.feed('s1')!.state == VcastReceiverState.waiting); // BYE
+      rx2.sync({});
+      rx2.dispose();
+    } finally {
+      stop = true;
+      await sender.stopAll();
+      rx.dispose();
+      dir.deleteSync(recursive: true);
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)), skip: _hasFfmpeg ? false : 'ffmpeg with libx264 not installed');
+}
+
+/// Lets [feedLoop] feed a [VcastSender].
+class _SenderSink extends VcastCaster {
+  _SenderSink(this.sender);
+  final VcastSender sender;
+  @override
+  void push(EncodedPacket p) => sender.push(p);
 }
