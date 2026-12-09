@@ -649,6 +649,7 @@ void main() {
   testWidgets('screen capture source switches the output to native compositing', (tester) async {
     final enc = FakeEncoder(supported: true);
     final (studio, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
+    studio.updateSettings((s) => s.setOutputSize(1280, 720)); // a 720p output
 
     // Put a Screen Capture source under the title (index 2 of 4).
     final screen = studio.addNewSource(SourceType.screen);
@@ -751,6 +752,7 @@ void main() {
   testWidgets('recording alone uses the high recording bitrate, not the stream bitrate', (tester) async {
     final enc = FakeEncoder(supported: true)..mp4Path = '/sdcard/Movies/test.mp4';
     final (studio, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
+    studio.updateSettings((s) => s.setOutputSize(1280, 720)); // a 720p output
     expect(studio.settings.videoBitrateKbps, 2500);
     await tester.runAsync(output.startRecording);
     expect(output.isRecording, isTrue);
@@ -768,6 +770,7 @@ void main() {
   testWidgets('Network outputs: Full HD 16:9 with 1 s keyframes, also while recording; 2K is kept', (tester) async {
     final enc = FakeEncoder(supported: true)..mp4Path = '/sdcard/Movies/test.mp4';
     final (studio, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
+    studio.updateSettings((s) => s.setOutputSize(1280, 720)); // a 720p output
     expect((studio.settings.outputWidth, studio.settings.outputHeight), (1280, 720));
     await tester.runAsync(() => output.vcast.setLink(true));
     expect(output.vcast.active, isTrue);
@@ -796,6 +799,7 @@ void main() {
       (tester) async {
     final enc = FakeEncoder(supported: true);
     final (studio, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
+    studio.updateSettings((s) => s.setOutputSize(1280, 720)); // a 720p output
     Future<void> wait() async {
       for (var i = 0; i < 10; i++) {
         await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));

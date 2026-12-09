@@ -456,10 +456,7 @@ class _VideoPage extends StatelessWidget {
               onChanged: (v) {
                 if (v == null) return;
                 final parts = v.split('x').map(int.parse).toList();
-                studio.updateSettings((s) {
-                  s.outputWidth = parts[0];
-                  s.outputHeight = parts[1];
-                });
+                studio.updateSettings((s) => s.setOutputSize(parts[0], parts[1]));
               },
             ),
           ),
@@ -471,12 +468,14 @@ class _VideoPage extends StatelessWidget {
               items: [
                 for (final v in [24, 25, 30, 48, 50, 60]) DropdownMenuItem(value: v, child: Text('$v')),
               ],
-              onChanged: (v) => v == null ? null : studio.updateSettings((s) => s.fps = v),
+              onChanged: (v) => v == null ? null : studio.updateSettings((s) => s.setFps(v)),
             ),
           ),
           const Text(
-            '1280x720 at 30 FPS is the most reliable choice on tablets. 1080p or 60 FPS '
-            'needs a recent, fast device.',
+            '1920x1080 (Full HD) at 30 FPS is the default for streams, recordings, TVs and browsers. '
+            'If the stream stutters or the stats show dropped frames, choose 1280x720 (older tablets or '
+            'slow internet). 60 FPS needs a recent, fast device. The video bitrate follows the size '
+            'unless you set it yourself.',
             style: TextStyle(color: ObsColors.textDim, fontSize: 13),
           ),
           if (s.outputHeight > 1080) ...[

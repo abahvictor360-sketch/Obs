@@ -37,9 +37,28 @@ void main() {
   test('automatic recording bitrate follows the output size and never drops below the stream', () {
     expect(OutputSettings(outputHeight: 720, fps: 30).effectiveRecordingKbps, 8000);
     expect(OutputSettings(outputWidth: 1920, outputHeight: 1080, fps: 60).effectiveRecordingKbps, 22500);
-    expect(OutputSettings(videoBitrateKbps: 12000).effectiveRecordingKbps, 12000);
+    expect(OutputSettings(outputHeight: 720, videoBitrateKbps: 12000).effectiveRecordingKbps, 12000);
     expect(OutputSettings(recordingBitrateKbps: 25000).effectiveRecordingKbps, 25000);
     expect(OutputSettings(recordingBitrateKbps: -1, videoBitrateKbps: 3000).effectiveRecordingKbps, 3000);
     expect(OutputSettings.fromJson(OutputSettings(recordingBitrateKbps: 15000).toJson()).recordingBitrateKbps, 15000);
+  });
+
+  test('Full HD is the default; old untouched 720p settings move to it; the bitrate follows the size', () {
+    final d = OutputSettings();
+    expect((d.outputWidth, d.outputHeight, d.videoBitrateKbps), (1920, 1080, 4500));
+    // Saved by an older version with the old defaults: upgraded.
+    final old = OutputSettings.fromJson({'outputWidth': 1280, 'outputHeight': 720, 'videoBitrateKbps': 2500, 'fps': 30});
+    expect((old.outputWidth, old.outputHeight, old.videoBitrateKbps), (1920, 1080, 4500));
+    // Chosen by hand (a different bitrate, or saved by this version): kept.
+    final mine = OutputSettings.fromJson({'outputWidth': 1280, 'outputHeight': 720, 'videoBitrateKbps': 3000});
+    expect((mine.outputWidth, mine.videoBitrateKbps), (1280, 3000));
+    final again = OutputSettings.fromJson((OutputSettings()..setOutputSize(1280, 720)).toJson());
+    expect((again.outputWidth, again.outputHeight, again.videoBitrateKbps), (1280, 720, 2500));
+    // A bitrate set by hand doesn't follow the size.
+    final s = OutputSettings()..videoBitrateKbps = 6000;
+    s.setOutputSize(1280, 720);
+    expect(s.videoBitrateKbps, 6000);
+    final f = OutputSettings()..setFps(60);
+    expect(f.videoBitrateKbps, 6750);
   });
 }

@@ -701,10 +701,10 @@ class OutputSettings {
     this.streamKey = '',
     this.canvasWidth = 1920,
     this.canvasHeight = 1080,
-    this.outputWidth = 1280,
-    this.outputHeight = 720,
+    this.outputWidth = 1920,
+    this.outputHeight = 1080,
     this.fps = 30,
-    this.videoBitrateKbps = 2500,
+    this.videoBitrateKbps = 4500,
     this.audioBitrateKbps = 160,
     this.keyframeIntervalSec = 2,
     this.recordingFormat = 'mp4',
@@ -755,6 +755,31 @@ class OutputSettings {
 
   /// Replay Buffer length in seconds.
   int replaySeconds;
+
+  /// A good stream bitrate for an output height at 30 FPS (1.5x at 60).
+  static int recommendedKbps(int height, int fps) {
+    final base = switch (height) {
+      <= 480 => 1500,
+      <= 720 => 2500,
+      <= 900 => 3500,
+      <= 1080 => 4500,
+      _ => 9000,
+    };
+    return fps > 30 ? base * 3 ~/ 2 : base;
+  }
+
+  /// Output size and fps change; the bitrate follows when it was the
+  /// recommended one for the old size (a bitrate set by hand stays).
+  void setOutputSize(int width, int height) {
+    if (videoBitrateKbps == recommendedKbps(outputHeight, fps)) videoBitrateKbps = recommendedKbps(height, fps);
+    outputWidth = width;
+    outputHeight = height;
+  }
+
+  void setFps(int value) {
+    if (videoBitrateKbps == recommendedKbps(outputHeight, fps)) videoBitrateKbps = recommendedKbps(outputHeight, value);
+    fps = value;
+  }
 
   /// Video bitrate for recordings made without streaming: 0 = automatic
   /// (high quality for the output size), -1 = same as the stream.
@@ -852,6 +877,7 @@ class OutputSettings {
         'streamKey': streamKey,
         'canvasWidth': canvasWidth,
         'canvasHeight': canvasHeight,
+        'videoDefaults': 2,
         'outputWidth': outputWidth,
         'outputHeight': outputHeight,
         'fps': fps,
@@ -881,6 +907,15 @@ class OutputSettings {
   factory OutputSettings.fromJson(Map<String, dynamic> j) {
     final d = OutputSettings();
     int i(String k, int def) => (j[k] as num?)?.toInt() ?? def;
+    // Saved before Full HD became the default: the old untouched defaults
+    // (1280x720 at 2500 kbps) move to 1920x1080 at 4500 kbps.
+    final oldDefaults = j['videoDefaults'] == null &&
+        i('outputWidth', 1280) == 1280 &&
+        i('outputHeight', 720) == 720 &&
+        i('videoBitrateKbps', 2500) == 2500;
+    if (oldDefaults) {
+      j = {...j, 'outputWidth': 1920, 'outputHeight': 1080, 'videoBitrateKbps': i('fps', 30) > 30 ? 6750 : 4500};
+    }
     return OutputSettings(
       service: j['service'] as String? ?? d.service,
       server: j['server'] as String? ?? d.server,
