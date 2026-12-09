@@ -765,16 +765,18 @@ void main() {
     await tester.pump(const Duration(seconds: 3));
   });
 
-  testWidgets('Cast to a TV: Full HD 16:9 on its own, the stream size once recording starts', (tester) async {
+  testWidgets('Network outputs: Full HD 16:9 with 1 s keyframes, also while recording; 2K is kept', (tester) async {
     final enc = FakeEncoder(supported: true)..mp4Path = '/sdcard/Movies/test.mp4';
     final (studio, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
     expect((studio.settings.outputWidth, studio.settings.outputHeight), (1280, 720));
     await tester.runAsync(() => output.vcast.setLink(true));
     expect(output.vcast.active, isTrue);
     expect((enc.configs.last.width, enc.configs.last.height), (1920, 1080));
-    // Recording restarts the encoder at the size set in Settings.
+    expect(enc.configs.last.keyframeIntervalSec, 1);
+    // Recording while casting keeps Full HD: the TV keeps its picture.
+    final starts = enc.configs.length;
     await tester.runAsync(output.startRecording);
-    expect((enc.configs.last.width, enc.configs.last.height), (1280, 720));
+    expect(enc.configs.length, starts);
     expect(output.vcast.active, isTrue);
     await tester.runAsync(output.stopRecording);
     // A 2K output is kept as it is.
@@ -785,6 +787,63 @@ void main() {
     });
     await tester.runAsync(() => output.vcast.setLink(true));
     expect((enc.configs.last.width, enc.configs.last.height), (2560, 1440));
+    await tester.runAsync(output.vcast.stopAll);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('Network outputs: an encoder already running at 720p moves to Full HD and back',
+      (tester) async {
+    final enc = FakeEncoder(supported: true);
+    final (studio, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
+    Future<void> wait() async {
+      for (var i = 0; i < 10; i++) {
+        await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+    }
+
+    // Send Sound to Vipad (VBAN) runs the encoder at the output size.
+    await tester.runAsync(() => output.startVban(host: '127.0.0.1', port: 39999));
+    expect((enc.configs.last.width, enc.configs.last.height), (1280, 720));
+    await tester.runAsync(() => output.vcast.setLink(true));
+    await wait();
+    expect((enc.configs.last.width, enc.configs.last.height), (1920, 1080));
+    await tester.runAsync(output.vcast.stopAll);
+    await wait();
+    expect((enc.configs.last.width, enc.configs.last.height), (1280, 720)); // back to the output size
+    await tester.runAsync(output.stopVban);
+
+    // Sizes: 16:9 to Full HD, other shapes to 1080 lines, big ones as they are.
+    expect(OutputEngine.castSize(1280, 720), (1920, 1080));
+    expect(OutputEngine.castSize(960, 720), (1440, 1080));
+    expect(OutputEngine.castSize(1080, 1920), (1080, 1920));
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 3));
+  });
+
+  testWidgets('Capture pipeline: the next frame is captured while the encoder is busy; only the newest waits',
+      (tester) async {
+    final enc = _SlowEncoder();
+    final (_, output) = await _pump(tester, const Size(1366, 1024), backend: enc);
+    await tester.runAsync(() => output.vcast.setLink(true));
+    await tester.runAsync(() async {
+      enc.gate = Completer<void>();
+      final before = enc.frames.length;
+      final lagged = output.laggedFrames;
+      await output.debugCaptureFrame(); // goes to the encoder, which is busy
+      await output.debugCaptureFrame(); // captured anyway, waits
+      await output.debugCaptureFrame(); // replaces the waiting one
+      expect(enc.frames.length, before + 1);
+      expect(output.laggedFrames, greaterThan(lagged)); // (the frame timer captures too)
+      enc.gate!.complete();
+      enc.gate = null;
+      enc.gate = Completer<void>(); // busy again: only the newest waiting frame got through
+      await Future<void>.delayed(const Duration(milliseconds: 150));
+      expect(enc.frames.length, before + 2);
+      enc.gate!.complete();
+      enc.gate = null;
+    });
     await tester.runAsync(output.vcast.stopAll);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 3));
@@ -975,4 +1034,16 @@ class _RxDecoder implements StreamInDecoder {
   void audio(String id, Uint8List data) {}
   @override
   void close(String id) {}
+}
+
+/// An encoder that takes its time with each frame.
+class _SlowEncoder extends FakeEncoder {
+  _SlowEncoder() : super(supported: true);
+  Completer<void>? gate;
+
+  @override
+  Future<void> pushFrame(Uint8List rgba, int width, int height) async {
+    await super.pushFrame(rgba, width, height);
+    await gate?.future;
+  }
 }

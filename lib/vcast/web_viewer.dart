@@ -31,11 +31,13 @@ button:focus-visible{outline:2px solid #4c8dff;outline-offset:2px}
 <div id="msg">Connecting to $t…</div>
 <div id="bar"><span id="live"><i></i>LIVE</span><b>$t</b>
 <button id="snd" type="button">Tap for sound</button>
+<button id="fit" type="button">Fit</button>
 <button id="fs" type="button">Full screen</button></div>
 <script>
 (function(){
 var v=document.getElementById('v'),m=document.getElementById('m'),msg=document.getElementById('msg'),
- bar=document.getElementById('bar'),snd=document.getElementById('snd'),fs=document.getElementById('fs');
+ bar=document.getElementById('bar'),snd=document.getElementById('snd'),fs=document.getElementById('fs'),
+ fitB=document.getElementById('fit');
 var MS=window.ManagedMediaSource||window.MediaSource;
 var forceJpeg=/[?&]mjpeg/.test(location.search);
 function say(t){msg.textContent=t;msg.style.display=t?'block':'none';}
@@ -44,11 +46,32 @@ document.addEventListener('mousemove',poke);document.addEventListener('touchstar
 fs.onclick=function(){var d=document.documentElement;if(document.fullscreenElement){document.exitFullscreen();}
  else if(d.requestFullscreen){d.requestFullscreen();}else if(v.webkitEnterFullscreen){v.webkitEnterFullscreen();}};
 snd.onclick=function(){v.muted=!v.muted;snd.textContent=v.muted?'Tap for sound':'Mute';v.play().catch(function(){});};
+// Fill the screen: a picture within 12% of the screen's shape is stretched to
+// fill it (no bars, nothing cut off); other shapes fit inside it. "Fit" shows
+// the exact picture with bars, "Fill" always fills.
+var fitMode='auto';try{fitMode=localStorage.getItem('obspad-fit')||'auto';}catch(e){}
+function fit(){
+ var el=m.style.display==='block'?m:v,pw=el.videoWidth||el.naturalWidth,ph=el.videoHeight||el.naturalHeight;
+ var close=pw&&ph&&Math.abs((pw/ph)/(innerWidth/innerHeight)-1)<0.12;
+ var f=fitMode==='fill'||(fitMode==='auto'&&close)?'fill':'contain';
+ v.style.objectFit=f;m.style.objectFit=f;
+ fitB.textContent=fitMode==='auto'?'Auto size':fitMode==='fill'?'Fill screen':'Fit';
+}
+fitB.onclick=function(){fitMode=fitMode==='auto'?'fill':fitMode==='fill'?'fit':'auto';
+ try{localStorage.setItem('obspad-fit',fitMode);}catch(e){}fit();};
+addEventListener('resize',fit);v.addEventListener('loadedmetadata',fit);v.addEventListener('resize',fit);m.addEventListener('load',fit);
+// The first tap anywhere: full screen with sound.
+var first=true;document.addEventListener('click',function(e){
+ if(!first||e.target.tagName==='BUTTON')return;first=false;
+ v.muted=false;snd.textContent='Mute';v.play().catch(function(){});
+ var d=document.documentElement;if(!document.fullscreenElement&&d.requestFullscreen)d.requestFullscreen().catch(function(){});
+});
+fit();
 try{if(navigator.wakeLock)navigator.wakeLock.request('screen').catch(function(){});}catch(e){}
 
 function mjpeg(){
  v.style.display='none';m.style.display='block';snd.style.display='none';
- m.onload=function(){say('');};m.onerror=function(){say('Waiting for the Program…');setTimeout(function(){m.src='/live.mjpg?'+Date.now();},2000);};
+ m.onload=function(){say('');fit();};m.onerror=function(){say('Waiting for the Program…');setTimeout(function(){m.src='/live.mjpg?'+Date.now();},2000);};
  m.src='/live.mjpg?'+Date.now();
 }
 
@@ -93,12 +116,12 @@ function mse(){
  setInterval(function(){
   var b=v.buffered;if(!b.length)return;
   var end=b.end(b.length-1),lag=end-v.currentTime;
-  if(v.currentTime<b.start(0)||lag>1.5){v.currentTime=Math.max(b.start(b.length-1),end-0.15);}
-  v.playbackRate=lag>0.6?1.15:lag>0.3?1.05:1;
+  if(v.currentTime<b.start(0)||lag>0.8){v.currentTime=Math.max(b.start(b.length-1),end-0.08);}
+  v.playbackRate=lag>0.35?1.12:lag>0.18?1.04:1;
   if(v.paused)v.play().catch(function(){});
   if(v.readyState>=2)say('');
   if(sb&&!sb.updating&&v.currentTime>30){try{sb.remove(0,v.currentTime-10);}catch(_){}}
- },250);
+ },200);
 }
 
 if(forceJpeg||!MS){mjpeg();}else{mse();}

@@ -157,9 +157,9 @@ class _VcastCastSheetState extends State<VcastCastSheet> {
                   'Works with smart TVs that play DLNA (most Samsung, LG, Sony, Philips, Panasonic, Hisense, TCL), '
                   'Android TV / Google TV / Fire TV with the free Vcast TV app, Kodi, Xbox and many AV receivers. '
                   'Cast to several TVs at once. Delay: about 1 second with the Vcast TV app; smart TVs add their own '
-                  'buffer, often 2-4 seconds. Casting on its own '
-                  'sends Full HD (1920x1080); while you stream or record, the TV gets the same picture as the '
-                  'stream, which it scales to fill the screen.',
+                  'buffer, often 2-4 seconds. TVs, browsers and OBS get Full HD (1920x1080), which fills a TV screen; '
+                  'while casting, a stream or recording is Full HD too. A cast started during a stream gets the '
+                  'stream\'s size until the stream ends.',
                   style: TextStyle(color: ObsColors.textDim, fontSize: 12),
                 ),
                 Align(

@@ -47,12 +47,14 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     this.vcastSender
       ..onStart = (() async {
         await _ensureEncoder();
+        _encoderSizeMayChange();
         this.vcastSender.primeConfig(_videoConfig, _audioConfig);
         _updateWakelock();
         notifyListeners();
       })
       ..onStop = (() async {
         await _maybeStopEncoder();
+        _encoderSizeMayChange();
         _updateWakelock();
         notifyListeners();
       })
@@ -60,12 +62,14 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     this.vcast
       ..onStart = (() async {
         await _ensureEncoder();
+        _encoderSizeMayChange();
         this.vcast.primeConfig(_videoConfig, _audioConfig);
         _updateWakelock();
         notifyListeners();
       })
       ..onStop = (() async {
         await _maybeStopEncoder();
+        _encoderSizeMayChange();
         _updateWakelock();
         notifyListeners();
       })
@@ -456,6 +460,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     _autoRecording = false;
     await _syncVideoBitrate();
     await _maybeStopEncoder();
+    _encoderSizeMayChange();
     _updateWakelock();
     notifyListeners();
   }
@@ -717,6 +722,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     recordStatus = OutputStatus.idle;
     recordStartedAt = null;
     await _maybeStopEncoder();
+    _encoderSizeMayChange();
     _updateWakelock();
     notifyListeners();
   }
@@ -775,19 +781,28 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     } catch (_) {}
   }
 
-  /// Only "Cast to a TV" uses the encoder: TVs are 16:9 Full HD or 4K, so
-  /// cast at least 1920x1080 (the TV scales it to fill the screen).
-  bool get _castOnly =>
-      vcastBusy && !isStreaming && !isRecording && !replayActive && !ndiActive && !teleportActive;
-
+  /// Network outputs (TVs, the Vcast TV app, web browsers, OBS) get at
+  /// least Full HD: 1920x1080 for a 16:9 output, which fills a TV. While one
+  /// runs, a stream or recording uses the same size (there is one encoder).
   static const kCastMinWidth = 1920, kCastMinHeight = 1080;
 
-  EncoderConfig _wantedConfig({bool forOutput = false}) {
+  /// Keyframe interval while sending over the network: a TV or browser that
+  /// joins or skips ahead starts at the next keyframe.
+  static const kCastKeyframeSec = 1;
+
+  static (int, int) castSize(int w, int h) {
+    if (h >= kCastMinHeight || h <= 0) return (w, h);
+    if (w * 9 == h * 16) return (kCastMinWidth, kCastMinHeight);
+    return ((w * kCastMinHeight / h).round(), kCastMinHeight);
+  }
+
+  EncoderConfig _wantedConfig() {
     final s = studio.settings;
     var w = s.outputWidth, h = s.outputHeight;
-    if (!forOutput && _castOnly && w < kCastMinWidth) {
-      w = kCastMinWidth;
-      h = kCastMinHeight;
+    var keyframeSec = s.keyframeIntervalSec;
+    if (vcastBusy) {
+      (w, h) = castSize(w, h);
+      if (keyframeSec > kCastKeyframeSec) keyframeSec = kCastKeyframeSec;
     }
     // Hardware encoders want even dimensions.
     return EncoderConfig(
@@ -797,9 +812,20 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
       videoBitrateKbps: _wantedVideoKbps(),
       audioBitrateKbps: s.audioBitrateKbps,
       channels: s.audioChannels,
-      keyframeIntervalSec: s.keyframeIntervalSec,
+      keyframeIntervalSec: keyframeSec,
     );
   }
+
+  static bool _sameExceptBitrate(EncoderConfig a, EncoderConfig b) =>
+      _sameConfig(a, EncoderConfig(
+        width: b.width,
+        height: b.height,
+        fps: b.fps,
+        videoBitrateKbps: a.videoBitrateKbps,
+        audioBitrateKbps: b.audioBitrateKbps,
+        channels: b.channels,
+        keyframeIntervalSec: b.keyframeIntervalSec,
+      ));
 
   static bool _sameConfig(EncoderConfig a, EncoderConfig b) =>
       a.width == b.width &&
@@ -817,6 +843,10 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     final c = _config;
     if (!_encoderRunning || c == null || isStreaming || isRecording || replayActive) return;
     if (_sameConfig(c, _wantedConfig())) return;
+    if (_sameExceptBitrate(c, _wantedConfig())) {
+      _syncVideoBitrate();
+      return;
+    }
     _reconfigureTimer?.cancel();
     _reconfigureTimer = Timer(const Duration(milliseconds: 600), () async {
       if (!_encoderRunning || isStreaming || isRecording) return;
@@ -836,26 +866,23 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
   bool get encoderSettingsLocked => _encoderRunning && (isStreaming || isRecording || replayActive);
 
   /// Like [_ensureEncoder] for a stream, recording or replay buffer: if the
-  /// encoder runs at the cast's Full HD size instead of the output size set
-  /// in Settings, restart it at the output size (the TV keeps playing).
+  /// encoder runs at another size than the one wanted now, restart it before
+  /// the output starts (a TV or browser keeps playing).
   Future<void> _ensureEncoderForOutput() async {
     await _ensureEncoder();
     final c = _config;
     if (c == null) return;
-    final want = _wantedConfig(forOutput: true);
+    final want = _wantedConfig();
     if (c.width == want.width && c.height == want.height) return;
     await _stopEncoderNow();
-    _forceOutputSize = true;
-    try {
-      await _ensureEncoder();
-    } finally {
-      _forceOutputSize = false;
-    }
+    await _ensureEncoder();
     if (ndiActive || teleportActive || vbanActive || _pcmListeners.isNotEmpty) await backend.setPcmTap(true);
     await _applyJpegTap();
   }
 
-  bool _forceOutputSize = false;
+  /// A network output started or a stream/recording ended: move a running
+  /// encoder to the size network outputs want (not while live).
+  void _encoderSizeMayChange() => _maybeApplyEncoderSettings();
 
   /// Starts the shared encoder once, even if several outputs ask at the same
   /// time; a failed start leaves nothing behind so it can be retried.
@@ -865,7 +892,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
   }
 
   Future<void> _startEncoder() async {
-    final config = _wantedConfig(forOutput: _forceOutputSize);
+    final config = _wantedConfig();
     _config = config;
     _videoConfig = null;
     _audioConfig = null;
@@ -904,6 +931,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
 
   Future<void> _stopEncoderNow() async {
     _encoderRunning = false;
+    _waitingFrame = null;
     _pumpTimer?.cancel();
     _statsTimer?.cancel();
     _pumpTimer = null;
@@ -1000,6 +1028,7 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
     replayActive = false;
     _replay.clear();
     await _maybeStopEncoder();
+    _encoderSizeMayChange();
     _updateWakelock();
     notifyListeners();
   }
@@ -1078,15 +1107,39 @@ class OutputEngine extends ChangeNotifier with WidgetsBindingObserver {
         final rgba = data.buffer.asUint8List(data.offsetInBytes, data.lengthInBytes);
         if (ndiActive) ndi.sendVideo(rgba, w, h, config.fps);
         programFrameTap?.call(rgba, w, h);
-        await backend.pushFrame(rgba, w, h);
-        renderedFrames++;
-        _framesThisSecond++;
+        _queueFrame(rgba, w, h);
       }
     } catch (e) {
       debugPrint('Frame capture failed: $e');
     } finally {
       _capturing = false;
     }
+  }
+
+  // Two-stage pipeline: the next frame is captured (GPU read-back) while the
+  // encoder still draws the previous one. One frame waits at most; a newer
+  // one replaces it, so the picture never falls behind.
+  bool _pushing = false;
+  (Uint8List, int, int)? _waitingFrame;
+
+  void _queueFrame(Uint8List rgba, int w, int h) {
+    if (_pushing) {
+      if (_waitingFrame != null) laggedFrames++;
+      _waitingFrame = (rgba, w, h);
+      return;
+    }
+    _pushing = true;
+    backend.pushFrame(rgba, w, h).then((_) {
+      renderedFrames++;
+      _framesThisSecond++;
+    }, onError: (Object e) {
+      debugPrint('Frame push failed: $e');
+    }).whenComplete(() {
+      _pushing = false;
+      final next = _waitingFrame;
+      _waitingFrame = null;
+      if (next != null && _encoderRunning) _queueFrame(next.$1, next.$2, next.$3);
+    });
   }
 
   static RenderRepaintBoundary? _boundary(GlobalKey key) {

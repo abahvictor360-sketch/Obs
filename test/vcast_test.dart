@@ -437,10 +437,14 @@ const {chromium} = require('playwright');
       return {wall: Date.now() / 1000, t: v.currentTime, paused: v.paused, ready: v.readyState, w: v.videoWidth,
         lag: b.length ? b.end(b.length - 1) - v.currentTime : -1,
         window: b.length ? b.end(b.length - 1) - b.start(0) : -1, ranges: b.length,
-        audio: v.webkitAudioDecodedByteCount || 0};
+        audio: v.webkitAudioDecodedByteCount || 0, fit: v.style.objectFit};
     }));
   }
-  console.log(JSON.stringify({out, errors}));
+  // A phone held upright: the 16:9 picture fits inside, nothing stretched.
+  await p.setViewportSize({width: 360, height: 640});
+  await p.waitForTimeout(400);
+  const portraitFit = await p.evaluate(() => document.getElementById('v').style.objectFit);
+  console.log(JSON.stringify({out, errors, portraitFit}));
   await b.close();
 })();
 """);
@@ -460,10 +464,12 @@ const {chromium} = require('playwright');
       for (final o in out.skip(1)) {
         expect(o['paused'], isFalse);
         expect(o['ready'] as int, greaterThanOrEqualTo(2));
-        expect(o['lag'] as num, lessThan(1.0)); // never drifts behind
+        expect(o['lag'] as num, lessThan(0.5)); // stays within half a second of live
+        expect(o['fit'], 'fill'); // 16:9 on a 16:9 screen: fills it
         expect(o['window'] as num, lessThan(15)); // old video is let go of
       }
       expect(last['t'] as num, greaterThan(3 * 3600)); // the 3-hour clock
+      expect(res['portraitFit'], 'contain');
       // Plays at real speed: no stalls over the ~30 s measured.
       final played = (last['t'] as num) - (first['t'] as num), wall = (last['wall'] as num) - (first['wall'] as num);
       expect(played, closeTo(wall, wall * 0.1));
